@@ -129,7 +129,8 @@ def acilis():
                 print("HATA", gun, e)
                 continue
             maclari_yaz(cur, kay)
-            oranli = [k for k in kay if k["ms1"] is not None]
+            simdi = datetime.now(TR)
+            oranli = [k for k in kay if k["ms1"] is not None and k["tarih"] > simdi]
             oran_yaz(cur, oranli, "acilis")
             c.commit()
             print(gun, len(kay), "mac,", len(oranli), "oranli")
