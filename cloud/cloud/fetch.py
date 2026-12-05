@@ -138,33 +138,29 @@ def acilis():
         sys.exit(1)
 
 
-def kapanis(min_dk=2, max_dk=25):
+def kapanis(min_dk=1, max_dk=16):
     simdi = datetime.now(TR)
-    with baglan() as c, c.cursor() as cur:
-        cur.execute(
-            "select id, tarih from matches m where tarih between %s and %s "
-            "and exists (select 1 from odds_snapshots o "
-            "where o.mac_id = m.id and o.asama = 'acilis')",
-            (simdi + timedelta(minutes=min_dk), simdi + timedelta(minutes=max_dk)))
-        satirlar = cur.fetchall()
-        if not satirlar:
-            print("Kapanis penceresinde mac yok")
-            return
-        hedef = {r[0] for r in satirlar}
-        gunler = {r[1].astimezone(TR).date() for r in satirlar}
-        kay, hata = [], 0
-        for gun in gunler:
-            try:
-                kay += [k for k in gun_cek(gun) if k["id"] in hedef and k["ms1"] is not None]
-            except Exception as e:
-                hata += 1
-                print("HATA", gun, e)
-        maclari_yaz(cur, kay)
-        oran_yaz(cur, kay, "kapanis")
-        c.commit()
-        print(len(kay), "macin kapanisi yazildi")
+    alt = simdi + timedelta(minutes=min_dk)
+    ust = simdi + timedelta(minutes=max_dk)
+    gunler = sorted({alt.date(), ust.date()})
+    kay, hata = [], 0
+    for gun in gunler:
+        try:
+            kay += gun_cek(gun)
+        except Exception as e:
+            hata += 1
+            print("HATA", gun, e)
     if hata == len(gunler):
         sys.exit(1)
+    hedef = [k for k in kay if k["ms1"] is not None and alt <= k["tarih"] < ust]
+    if not hedef:
+        print("Kapanis penceresinde mac yok (veritabanina baglanilmadi)")
+        return
+    with baglan() as c, c.cursor() as cur:
+        maclari_yaz(cur, hedef)
+        oran_yaz(cur, hedef, "kapanis")
+        c.commit()
+    print(len(hedef), "macin kapanisi yazildi")
 
 
 def sonuc():
