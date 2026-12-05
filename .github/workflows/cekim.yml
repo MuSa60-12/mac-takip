@@ -7,7 +7,7 @@ on:
         required: true
         default: kapanis
   schedule:
-    - cron: "5 4 * * *"
+    - cron: "10 */3 * * *"
     - cron: "20 21 * * *"
     - cron: "*/15 * * * *"
 concurrency:
@@ -28,4 +28,4 @@ jobs:
       - run: python cloud/cloud/fetch.py "$MOD"
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          MOD: ${{ github.event.inputs.mod || (github.event.schedule == '5 4 * * *' && 'acilis') || (github.event.schedule == '20 21 * * *' && 'sonuc') || 'kapanis' }}
+          MOD: ${{ github.event.inputs.mod || (github.event.schedule == '10 */3 * * *' && 'acilis') || (github.event.schedule == '20 21 * * *' && 'sonuc') || 'kapanis' }}
