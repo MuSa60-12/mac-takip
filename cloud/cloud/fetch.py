@@ -165,20 +165,25 @@ def kapanis(min_dk=1, max_dk=16):
 
 def sonuc():
     bugun = datetime.now(TR).date()
+    kay = []
+    for i in (-1, 0):
+        gun = bugun + timedelta(days=i)
+        try:
+            kay += [k for k in gun_cek(gun)
+                    if k["skor_ev"] is not None and k["skor_dep"] is not None]
+        except Exception as e:
+            print("HATA", gun, e)
+    if not kay:
+        print("Skorlu mac yok (veritabanina baglanilmadi)")
+        return
     with baglan() as c, c.cursor() as cur:
-        for i in (-2, -1, 0):
-            gun = bugun + timedelta(days=i)
-            try:
-                kay = [k for k in gun_cek(gun)
-                       if k["skor_ev"] is not None and k["skor_dep"] is not None]
-            except Exception as e:
-                print("HATA", gun, e)
-                continue
-            cur.executemany(
-                "update matches set skor_ev = %(skor_ev)s, skor_dep = %(skor_dep)s, "
-                "guncelleme = now() where id = %(id)s", kay)
-            c.commit()
-            print(gun, len(kay), "skorlu mac")
+        cur.executemany(
+            "update matches set skor_ev = %(skor_ev)s, skor_dep = %(skor_dep)s, "
+            "guncelleme = now() where id = %(id)s and "
+            "(skor_ev is distinct from %(skor_ev)s or skor_dep is distinct from %(skor_dep)s)",
+            kay)
+        c.commit()
+    print(len(kay), "skorlu mac goruldu, degisenler guncellendi")
 
 
 MODLAR = {"acilis": acilis, "kapanis": kapanis, "sonuc": sonuc}
