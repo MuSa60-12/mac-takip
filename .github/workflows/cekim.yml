@@ -11,12 +11,12 @@ on:
     - cron: "20 21 * * *"
     - cron: "*/15 * * * *"
 concurrency:
-  group: cekim
+  group: cekim-${{ github.event.inputs.mod || 'zamanli' }}
   cancel-in-progress: false
 jobs:
   cek:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
