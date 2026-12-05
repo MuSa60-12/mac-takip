@@ -1,0 +1,171 @@
+"""mac-takip API v0.1: Neon'daki mac ve oranlari sunar."""
+import os
+import secrets
+from datetime import date, datetime
+from typing import List, Optional
+from zoneinfo import ZoneInfo
+
+import psycopg
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from psycopg.rows import dict_row
+
+TR = ZoneInfo("Europe/Istanbul")
+ODDS = [
+    "ms1", "msx", "ms2", "cs1x", "cs12", "csx2",
+    "au25_alt", "au25_ust", "tga_01", "tga_23", "tga_45", "tga_6p",
+    "iy1", "iyx", "iy2", "kg_var", "kg_yok",
+    "iyau15_alt", "iyau15_ust", "au15_alt", "au15_ust",
+    "au35_alt", "au35_ust",
+]
+
+app = FastAPI(title="mac-takip api", version="0.1.0")
+origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_methods=["GET"],
+    allow_headers=["X-Api-Key"],
+)
+
+
+def yetki(x_api_key: str = Header(default="")):
+    beklenen = os.environ.get("APP_TOKEN", "")
+    if not beklenen:
+        raise HTTPException(503, "APP_TOKEN tanimli degil")
+    if not secrets.compare_digest(x_api_key.encode(), beklenen.encode()):
+        raise HTTPException(401, "gecersiz anahtar")
+
+
+def db():
+    return psycopg.connect(
+        os.environ["DATABASE_URL"],
+        row_factory=dict_row,
+        connect_timeout=30,
+        prepare_threshold=None,
+    )
+
+
+def tr(dt):
+    return dt.astimezone(TR).isoformat() if dt else None
+
+
+def fark(a, k):
+    if not a or not k:
+        return None
+    out = {}
+    for alan in ODDS:
+        x, y = a.get(alan), k.get(alan)
+        if x is not None and y is not None:
+            out[alan] = round(y - x, 2)
+    return out
+
+
+SECIM = """
+select m.id, m.tarih, m.ev_ad, m.dep_ad, m.lig_kodu, m.skor_ev, m.skor_dep,
+       to_jsonb(a) - 'mac_id' - 'asama' - 'extra' as acilis,
+       to_jsonb(k) - 'mac_id' - 'asama' - 'extra' as kapanis
+from matches m
+left join odds_snapshots a on a.mac_id = m.id and a.asama = 'acilis'
+left join odds_snapshots k on k.mac_id = m.id and k.asama = 'kapanis'
+"""
+
+
+def ozet(r):
+    skor = None
+    if r["skor_ev"] is not None and r["skor_dep"] is not None:
+        skor = [r["skor_ev"], r["skor_dep"]]
+    return {
+        "id": r["id"],
+        "tarih": tr(r["tarih"]),
+        "lig_kodu": r["lig_kodu"],
+        "ev": r["ev_ad"],
+        "dep": r["dep_ad"],
+        "skor": skor,
+        "acilis": r["acilis"],
+        "kapanis": r["kapanis"],
+    }
+
+
+@app.get("/saglik")
+def saglik():
+    return {"durum": "ok"}
+
+
+@app.get("/durum", dependencies=[Depends(yetki)])
+def durum():
+    sql = """
+    select
+      (select count(*) from matches) as maclar,
+      (select count(*) from odds_snapshots where asama = 'acilis') as acilis,
+      (select count(*) from odds_snapshots where asama = 'kapanis') as kapanis,
+      (select count(*) from odds_snapshots where asama = 'arsiv') as arsiv,
+      (select max(alinma) from odds_snapshots where asama = 'acilis') as son_acilis,
+      (select max(alinma) from odds_snapshots where asama = 'kapanis') as son_kapanis,
+      (select max(guncelleme) from matches) as son_guncelleme
+    """
+    with db() as c:
+        r = c.execute(sql).fetchone()
+    for k in ("son_acilis", "son_kapanis", "son_guncelleme"):
+        r[k] = tr(r[k])
+    return r
+
+
+@app.get("/ligler", dependencies=[Depends(yetki)])
+def ligler():
+    with db() as c:
+        rows = c.execute(
+            "select lig_kodu, count(*) as mac from matches group by 1 order by 2 desc, 1"
+        ).fetchall()
+    return rows
+
+
+@app.get("/maclar", dependencies=[Depends(yetki)])
+def maclar(
+    bas: Optional[date] = None,
+    bit: Optional[date] = None,
+    lig: List[str] = Query(default=[]),
+    oran_alan: Optional[str] = None,
+    oran_asama: str = Query("acilis", pattern="^(acilis|kapanis)$"),
+    oran_min: Optional[float] = None,
+    oran_max: Optional[float] = None,
+    limit: int = Query(200, ge=1, le=1000),
+):
+    bas = bas or datetime.now(TR).date()
+    bit = bit or bas
+    if bit < bas:
+        raise HTTPException(400, "bit, bas'tan once olamaz")
+    kosul = [
+        "m.tarih >= ((%s::date)::timestamp at time zone 'Europe/Istanbul')",
+        "m.tarih < ((%s::date + 1)::timestamp at time zone 'Europe/Istanbul')",
+    ]
+    par = [bas, bit]
+    if lig:
+        kosul.append("m.lig_kodu = any(%s)")
+        par.append(lig)
+    if oran_alan:
+        if oran_alan not in ODDS:
+            raise HTTPException(400, "bilinmeyen oran alani")
+        tablo = "a" if oran_asama == "acilis" else "k"
+        if oran_min is not None:
+            kosul.append(f"{tablo}.{oran_alan} >= %s")
+            par.append(oran_min)
+        if oran_max is not None:
+            kosul.append(f"{tablo}.{oran_alan} <= %s")
+            par.append(oran_max)
+    sql = SECIM + " where " + " and ".join(kosul) + " order by m.tarih, m.id limit %s"
+    par.append(limit)
+    with db() as c:
+        rows = c.execute(sql, par).fetchall()
+    return {"adet": len(rows), "maclar": [ozet(r) for r in rows]}
+
+
+@app.get("/mac/{mac_id}", dependencies=[Depends(yetki)])
+def mac(mac_id: int):
+    with db() as c:
+        r = c.execute(SECIM + " where m.id = %s", [mac_id]).fetchone()
+    if not r:
+        raise HTTPException(404, "mac bulunamadi")
+    o = ozet(r)
+    o["fark"] = fark(r["acilis"], r["kapanis"])
+    return o
