@@ -116,11 +116,18 @@ def oran_yaz(cur, kay, asama):
         f"values (%(id)s, '{asama}', {yer}) {son}", kay)
 
 
+def tekil(kay):
+    """Ayni mac iki gunun programinda gorunurse tek kayit birakir."""
+    return list({k["id"]: k for k in kay}.values())
+
+
 def acilis():
     bugun = datetime.now(TR).date()
+    gun_sayisi = 8
     hata = 0
     with baglan() as c, c.cursor() as cur:
-        for i in range(7):
+        # Dun de taranir: Mackolik gece yarisindan sonraki maclari onceki gunun programinda verir.
+        for i in range(-1, gun_sayisi - 1):
             gun = bugun + timedelta(days=i)
             try:
                 kay = gun_cek(gun)
@@ -128,13 +135,14 @@ def acilis():
                 hata += 1
                 print("HATA", gun, e)
                 continue
+            kay = tekil(kay)
             maclari_yaz(cur, kay)
             simdi = datetime.now(TR)
             oranli = [k for k in kay if k["ms1"] is not None and k["tarih"] > simdi]
             oran_yaz(cur, oranli, "acilis")
             c.commit()
             print(gun, len(kay), "mac,", len(oranli), "oranli")
-    if hata == 7:
+    if hata == gun_sayisi:
         sys.exit(1)
 
 
@@ -142,7 +150,9 @@ def kapanis(min_dk=1, max_dk=16):
     simdi = datetime.now(TR)
     alt = simdi + timedelta(minutes=min_dk)
     ust = simdi + timedelta(minutes=max_dk)
-    gunler = sorted({alt.date(), ust.date()})
+    # Gece yarisindan sonraki maclar bir onceki gunun programinda listelenir,
+    # bu yuzden pencerenin gunu, bir onceki gun ve (gece yarisi gecilirse) ertesi gun taranir.
+    gunler = sorted({alt.date() - timedelta(days=1), alt.date(), ust.date()})
     kay, hata = [], 0
     for gun in gunler:
         try:
@@ -152,7 +162,7 @@ def kapanis(min_dk=1, max_dk=16):
             print("HATA", gun, e)
     if hata == len(gunler):
         sys.exit(1)
-    hedef = [k for k in kay if k["ms1"] is not None and alt <= k["tarih"] < ust]
+    hedef = tekil([k for k in kay if k["ms1"] is not None and alt <= k["tarih"] < ust])
     if not hedef:
         print("Kapanis penceresinde mac yok (veritabanina baglanilmadi)")
         return
@@ -176,6 +186,7 @@ def sonuc():
     if not kay:
         print("Skorlu mac yok (veritabanina baglanilmadi)")
         return
+    kay = tekil(kay)
     with baglan() as c, c.cursor() as cur:
         cur.executemany(
             "update matches set skor_ev = %(skor_ev)s, skor_dep = %(skor_dep)s, "
