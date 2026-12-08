@@ -74,7 +74,7 @@ def tam(x):
         return None
 
 
-def program_cek(gun_param, np, deneme=3):
+def program_cek(gun_param, np, deneme=3, sort_dir=-1):
     """Program ucunu ister; 403/gecici hatada yeni oturumla yeniden dener."""
     for d in range(deneme):
         try:
@@ -82,7 +82,7 @@ def program_cek(gun_param, np, deneme=3):
             r = sc.get(
                 BASE + "/AjaxHandlers/ProgramDataHandler.ashx",
                 params={"type": 6, "sortValue": "DATE", "day": gun_param,
-                        "sort": -1, "sortDir": -1, "groupId": -1, "np": np, "sport": 1},
+                        "sort": -1, "sortDir": sort_dir, "groupId": -1, "np": np, "sport": 1},
                 headers={"Referer": BASE + "/Genis-Iddaa-Programi",
                          "X-Requested-With": "XMLHttpRequest"},
                 timeout=20)
@@ -127,11 +127,12 @@ def gun_cek(gun):
             raise
         print("HATA", gun, e, "-> toplu uca geciliyor")
     # Gecmis gun 403 verirse: gunsuz toplu uc (son gunler + gelecek), gune gore suzulur.
-    kay = satirlar(program_cek("-1", 0))
+    kay = satirlar(program_cek("-1", 0, 2, 1))  # probe: yalnizca sortDir=1 ile 200 doner
     bas = datetime.combine(gun, datetime.min.time(), tzinfo=TR)
     son = bas + timedelta(days=1, hours=6)
     sec = [k for k in kay if bas <= k["tarih"] < son]
-    print(f"toplu uc: {len(kay)} mac geldi, {gun} icin {len(sec)} secildi")
+    oranli = sum(1 for k in sec if k["ms1"] is not None)
+    print(f"toplu uc: {len(kay)} mac geldi, {gun} icin {len(sec)} secildi, {oranli} oranli")
     return sec
 
 
@@ -199,7 +200,10 @@ def kapanis(min_dk=1, max_dk=16):
     ust = simdi + timedelta(minutes=max_dk)
     # Gece yarisindan sonraki maclar bir onceki gunun programinda listelenir,
     # bu yuzden pencerenin gunu, bir onceki gun ve (gece yarisi gecilirse) ertesi gun taranir.
-    gunler = sorted({alt.date() - timedelta(days=1), alt.date(), ust.date()})
+    gunler = {alt.date(), ust.date()}
+    if alt.hour < 8:  # dunun programi yalnizca gece pencerelerinde gerekir (toplu uc agir)
+        gunler.add(alt.date() - timedelta(days=1))
+    gunler = sorted(gunler)
     kay, hata = [], 0
     for gun in gunler:
         try:
