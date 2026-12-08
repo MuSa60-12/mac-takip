@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -25,14 +26,25 @@ ORAN = {
 }
 ODDS = list(ORAN)
 
-sc = cloudscraper.create_scraper()
-sc.headers.update({
+BITIS_DK = 120  # baslangictan bu kadar dk sonra mac bitmis sayilir, skor ancak o zaman yazilir
+BASLIK = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                   "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
     "Accept": "*/*",
     "Accept-Language": "tr,en-US;q=0.9,en;q=0.8",
-})
+}
+sc = None
 hazir = False
+
+
+def kur():
+    global sc, hazir
+    sc = cloudscraper.create_scraper()
+    sc.headers.update(BASLIK)
+    hazir = False
+
+
+kur()
 
 
 def oturum():
@@ -62,30 +74,62 @@ def tam(x):
         return None
 
 
-def gun_cek(gun):
-    oturum()
-    r = sc.get(
-        BASE + "/AjaxHandlers/ProgramDataHandler.ashx",
-        params={"type": 6, "sortValue": "DATE", "day": gun.strftime("%d.%m.%Y"),
-                "sort": -1, "sortDir": -1, "groupId": -1, "np": 1, "sport": 1},
-        headers={"Referer": BASE + "/Genis-Iddaa-Programi",
-                 "X-Requested-With": "XMLHttpRequest"},
-        timeout=20)
-    r.raise_for_status()
+def program_cek(gun_param, np, deneme=3):
+    """Program ucunu ister; 403/gecici hatada yeni oturumla yeniden dener."""
+    for d in range(deneme):
+        try:
+            oturum()
+            r = sc.get(
+                BASE + "/AjaxHandlers/ProgramDataHandler.ashx",
+                params={"type": 6, "sortValue": "DATE", "day": gun_param,
+                        "sort": -1, "sortDir": -1, "groupId": -1, "np": np, "sport": 1},
+                headers={"Referer": BASE + "/Genis-Iddaa-Programi",
+                         "X-Requested-With": "XMLHttpRequest"},
+                timeout=20)
+            r.raise_for_status()
+            return js(r.text)
+        except Exception as e:
+            if d == deneme - 1:
+                raise
+            print(f"yeniden deneniyor ({d + 1}/{deneme - 1}) {gun_param}: {e}")
+            time.sleep(3 * (d + 1))
+            kur()
+
+
+def satirlar(veri):
+    sinir = datetime.now(TR) - timedelta(minutes=BITIS_DK)
     out = []
-    for g in js(r.text).get("m", []):
+    for g in veri.get("m", []):
         for m in g.get("m", []):
             try:
                 tarih = m[7] or g.get("d")
                 t = datetime.strptime(f"{tarih} {m[6]}", "%d.%m.%Y %H:%M").replace(tzinfo=TR)
+                biten = t <= sinir  # baslamamis macin 0-0'i skor sayilmaz
                 k = {"id": int(m[0]), "tarih": t, "ev_ad": m[1], "dep_ad": m[3],
-                     "skor_ev": tam(m[8]), "skor_dep": tam(m[9]), "lig_kodu": str(m[26])}
+                     "skor_ev": tam(m[8]) if biten else None,
+                     "skor_dep": tam(m[9]) if biten else None,
+                     "lig_kodu": str(m[26])}
                 for ad, i in ORAN.items():
                     k[ad] = sayi(m[i])
                 out.append(k)
             except (IndexError, TypeError, ValueError):
                 continue
     return out
+
+
+def gun_cek(gun):
+    bugun = datetime.now(TR).date()
+    try:
+        return satirlar(program_cek(gun.strftime("%d.%m.%Y"), 1))
+    except Exception as e:
+        if gun >= bugun:
+            raise
+        print("HATA", gun, e, "-> toplu uca geciliyor")
+    # Gecmis gun 403 verirse: gunsuz toplu uc (son gunler + gelecek), gune gore suzulur.
+    kay = satirlar(program_cek("-1", 0))
+    bas = datetime.combine(gun, datetime.min.time(), tzinfo=TR)
+    son = bas + timedelta(days=1, hours=6)
+    return [k for k in kay if bas <= k["tarih"] < son]
 
 
 def baglan():
