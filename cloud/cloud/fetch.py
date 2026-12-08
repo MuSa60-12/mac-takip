@@ -120,7 +120,8 @@ def satirlar(veri):
 def gun_cek(gun):
     bugun = datetime.now(TR).date()
     try:
-        return satirlar(program_cek(gun.strftime("%d.%m.%Y"), 1))
+        # Gecmis gun 403 verince bekleme bosa gider: tek deneme, sonra toplu uc.
+        return satirlar(program_cek(gun.strftime("%d.%m.%Y"), 1, 3 if gun >= bugun else 1))
     except Exception as e:
         if gun >= bugun:
             raise
@@ -129,7 +130,9 @@ def gun_cek(gun):
     kay = satirlar(program_cek("-1", 0))
     bas = datetime.combine(gun, datetime.min.time(), tzinfo=TR)
     son = bas + timedelta(days=1, hours=6)
-    return [k for k in kay if bas <= k["tarih"] < son]
+    sec = [k for k in kay if bas <= k["tarih"] < son]
+    print(f"toplu uc: {len(kay)} mac geldi, {gun} icin {len(sec)} secildi")
+    return sec
 
 
 def baglan():
