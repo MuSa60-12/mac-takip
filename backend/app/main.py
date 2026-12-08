@@ -1,7 +1,7 @@
 """mac-takip API v0.1: Neon'daki mac ve oranlari sunar."""
 import os
 import secrets
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional
 from zoneinfo import ZoneInfo
 
@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 
 TR = ZoneInfo("Europe/Istanbul")
+BITIS = timedelta(minutes=120)  # baslangictan 120 dk sonra mac bitmis sayilir
 ODDS = [
     "ms1", "msx", "ms2", "cs1x", "cs12", "csx2",
     "au25_alt", "au25_ust", "tga_01", "tga_23", "tga_45", "tga_6p",
@@ -73,7 +74,11 @@ left join odds_snapshots k on k.mac_id = m.id and k.asama = 'kapanis'
 
 def ozet(r):
     skor = None
-    if r["skor_ev"] is not None and r["skor_dep"] is not None:
+    t = r["tarih"]
+    if t is not None and t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    bitti = t is not None and t <= datetime.now(timezone.utc) - BITIS
+    if bitti and r["skor_ev"] is not None and r["skor_dep"] is not None:
         skor = [r["skor_ev"], r["skor_dep"]]
     return {
         "id": r["id"],
@@ -82,6 +87,7 @@ def ozet(r):
         "ev": r["ev_ad"],
         "dep": r["dep_ad"],
         "skor": skor,
+        "bitti": bitti,
         "acilis": r["acilis"],
         "kapanis": r["kapanis"],
     }
