@@ -119,6 +119,12 @@ def satirlar(veri):
 
 def gun_cek(gun):
     bugun = datetime.now(TR).date()
+    if gun > bugun + timedelta(days=1):
+        # Program en fazla yarini yayinlar; ilerideki gunler 403 verir, bekleme/yeniden deneme yok.
+        try:
+            return satirlar(program_cek(gun.strftime("%d.%m.%Y"), 1, 1))
+        except Exception:
+            return []
     try:
         # Gecmis gun 403 verince bekleme bosa gider: tek deneme, sonra toplu uc.
         return satirlar(program_cek(gun.strftime("%d.%m.%Y"), 1, 3 if gun >= bugun else 1))
