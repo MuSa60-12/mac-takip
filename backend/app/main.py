@@ -85,3 +85,147 @@ def ozet(r):
     if t is not None and t.tzinfo is None:
         t = t.replace(tzinfo=timezone.utc)
     bitti = t is not None and t <= datetime.now(timezone.utc) - BITIS
+    if bitti and r["skor_ev"] is not None and r["skor_dep"] is not None:
+        skor = [r["skor_ev"], r["skor_dep"]]
+    return {
+        "id": r["id"],
+        "tarih": tr(r["tarih"]),
+        "lig_id": r["lig_id"],
+        "lig_kodu": r["lig_kodu"],
+        "ev": r["ev_ad"],
+        "dep": r["dep_ad"],
+        "skor": skor,
+        "bitti": bitti,
+        "acilis": r["acilis"],
+        "kapanis": r["kapanis"],
+        "arsiv": r["arsiv"],
+    }
+
+
+def sayi_oku(s):
+    if s == "":
+        return None
+    try:
+        return Decimal(s)
+    except InvalidOperation:
+        raise HTTPException(400, "oran min/max sayi olmali")
+
+
+@app.get("/saglik")
+def saglik():
+    return {"durum": "ok"}
+
+
+@app.get("/durum", dependencies=[Depends(yetki)])
+def durum():
+    sql = """
+    select
+      (select count(*) from matches) as maclar,
+      (select count(*) from odds_snapshots where asama = 'acilis') as acilis,
+      (select count(*) from odds_snapshots where asama = 'kapanis') as kapanis,
+      (select count(*) from odds_snapshots where asama = 'arsiv') as arsiv,
+      (select max(alinma) from odds_snapshots where asama = 'acilis') as son_acilis,
+      (select max(alinma) from odds_snapshots where asama = 'kapanis') as son_kapanis,
+      (select max(guncelleme) from matches) as son_guncelleme
+    """
+    with db() as c:
+        r = c.execute(sql).fetchone()
+    for k in ("son_acilis", "son_kapanis", "son_guncelleme"):
+        r[k] = tr(r[k])
+    return r
+
+
+@app.get("/ligler", dependencies=[Depends(yetki)])
+def ligler():
+    with db() as c:
+        rows = c.execute(
+            "select lig_kodu, count(*) as mac from matches group by 1 order by 2 desc, 1"
+        ).fetchall()
+    return rows
+
+
+@app.get("/lig-listesi", dependencies=[Depends(yetki)])
+def lig_listesi():
+    """Lig kodu bazinda liste: en sik gecen ad ve ulke ile birlikte."""
+    sql = """
+    select m.lig_kodu,
+           mode() within group (order by l.ad) as ad,
+           mode() within group (order by l.ulke) as ulke,
+           count(*) as mac
+    from matches m
+    left join leagues l on l.id = m.lig_id
+    group by m.lig_kodu
+    order by mac desc, m.lig_kodu
+    """
+    with db() as c:
+        rows = c.execute(sql).fetchall()
+    return rows
+
+
+@app.get("/maclar", dependencies=[Depends(yetki)])
+def maclar(
+    bas: Optional[date] = None,
+    bit: Optional[date] = None,
+    lig: List[str] = Query(default=[]),
+    lig_id: List[int] = Query(default=[]),
+    oran: List[str] = Query(default=[]),
+    oran_alan: Optional[str] = None,
+    oran_asama: str = Query("acilis", pattern="^(acilis|kapanis|arsiv)$"),
+    oran_min: Optional[float] = None,
+    oran_max: Optional[float] = None,
+    limit: int = Query(200, ge=1, le=1000),
+):
+    bas = bas or datetime.now(TR).date()
+    bit = bit or bas
+    if bit < bas:
+        raise HTTPException(400, "bit, bas'tan once olamaz")
+    kosul = [
+        "m.tarih >= ((%s::date)::timestamp at time zone 'Europe/Istanbul')",
+        "m.tarih < ((%s::date + 1)::timestamp at time zone 'Europe/Istanbul')",
+    ]
+    par = [bas, bit]
+    if lig:
+        kosul.append("m.lig_kodu = any(%s)")
+        par.append(lig)
+    if lig_id:
+        kosul.append("m.lig_id = any(%s)")
+        par.append(lig_id)
+    tablo = TABLO[oran_asama]
+    if oran_alan:
+        if oran_alan not in ODDS:
+            raise HTTPException(400, "bilinmeyen oran alani")
+        if oran_min is not None:
+            kosul.append(f"{tablo}.{oran_alan} >= %s")
+            par.append(oran_min)
+        if oran_max is not None:
+            kosul.append(f"{tablo}.{oran_alan} <= %s")
+            par.append(oran_max)
+    # Coklu oran filtresi: oran=alan:min:max (min veya max bos birakilabilir)
+    for f in oran:
+        parca = f.split(":")
+        if len(parca) != 3 or parca[0] not in ODDS:
+            raise HTTPException(400, "oran bicimi: alan:min:max")
+        alan = parca[0]
+        lo, hi = sayi_oku(parca[1]), sayi_oku(parca[2])
+        if lo is not None:
+            kosul.append(f"{tablo}.{alan} >= %s")
+            par.append(lo)
+        if hi is not None:
+            kosul.append(f"{tablo}.{alan} <= %s")
+            par.append(hi)
+    sql = SECIM + " where " + " and ".join(kosul) + " order by m.tarih, m.id limit %s"
+    par.append(limit)
+    with db() as c:
+        rows = c.execute(sql, par).fetchall()
+    return {"adet": len(rows), "maclar": [ozet(r) for r in rows]}
+
+
+@app.get("/mac/{mac_id}", dependencies=[Depends(yetki)])
+def mac(mac_id: int):
+    with db() as c:
+        r = c.execute(SECIM + " where m.id = %s", [mac_id]).fetchone()
+    if not r:
+        raise HTTPException(404, "mac bulunamadi")
+    o = ozet(r)
+    o["fark"] = fark(r["acilis"], r["kapanis"])
+    return o
