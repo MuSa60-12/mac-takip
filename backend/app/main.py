@@ -1,7 +1,8 @@
-"""mac-takip API v0.1: Neon'daki mac ve oranlari sunar."""
+"""mac-takip API v0.2: Neon'daki mac ve oranlari sunar."""
 import os
 import secrets
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from typing import List, Optional
 from zoneinfo import ZoneInfo
 
@@ -18,9 +19,12 @@ ODDS = [
     "iy1", "iyx", "iy2", "kg_var", "kg_yok",
     "iyau15_alt", "iyau15_ust", "au15_alt", "au15_ust",
     "au35_alt", "au35_ust",
+    "iyms_11", "iyms_1x", "iyms_12", "iyms_x1", "iyms_xx", "iyms_x2",
+    "iyms_21", "iyms_2x", "iyms_22",
 ]
+TABLO = {"acilis": "a", "kapanis": "k", "arsiv": "r"}
 
-app = FastAPI(title="mac-takip api", version="0.1.0")
+app = FastAPI(title="mac-takip api", version="0.2.0")
 origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -63,12 +67,15 @@ def fark(a, k):
 
 
 SECIM = """
-select m.id, m.tarih, m.ev_ad, m.dep_ad, m.lig_kodu, m.skor_ev, m.skor_dep,
+select m.id, m.tarih, m.lig_id, m.ev_ad, m.dep_ad, m.lig_kodu,
+       m.skor_ev, m.skor_dep,
        to_jsonb(a) - 'mac_id' - 'asama' - 'extra' as acilis,
-       to_jsonb(k) - 'mac_id' - 'asama' - 'extra' as kapanis
+       to_jsonb(k) - 'mac_id' - 'asama' - 'extra' as kapanis,
+       to_jsonb(r) - 'mac_id' - 'asama' - 'extra' as arsiv
 from matches m
 left join odds_snapshots a on a.mac_id = m.id and a.asama = 'acilis'
 left join odds_snapshots k on k.mac_id = m.id and k.asama = 'kapanis'
+left join odds_snapshots r on r.mac_id = m.id and r.asama = 'arsiv'
 """
 
 
@@ -83,6 +90,7 @@ def ozet(r):
     return {
         "id": r["id"],
         "tarih": tr(r["tarih"]),
+        "lig_id": r["lig_id"],
         "lig_kodu": r["lig_kodu"],
         "ev": r["ev_ad"],
         "dep": r["dep_ad"],
@@ -90,7 +98,17 @@ def ozet(r):
         "bitti": bitti,
         "acilis": r["acilis"],
         "kapanis": r["kapanis"],
+        "arsiv": r["arsiv"],
     }
+
+
+def sayi_oku(s):
+    if s == "":
+        return None
+    try:
+        return Decimal(s)
+    except InvalidOperation:
+        raise HTTPException(400, "oran min/max sayi olmali")
 
 
 @app.get("/saglik")
@@ -126,13 +144,26 @@ def ligler():
     return rows
 
 
+@app.get("/lig-listesi", dependencies=[Depends(yetki)])
+def lig_listesi():
+    with db() as c:
+        rows = c.execute(
+            "select l.id as lig_id, l.ad, l.ulke, count(m.id) as mac "
+            "from leagues l join matches m on m.lig_id = l.id "
+            "group by l.id, l.ad, l.ulke order by mac desc, l.ad"
+        ).fetchall()
+    return rows
+
+
 @app.get("/maclar", dependencies=[Depends(yetki)])
 def maclar(
     bas: Optional[date] = None,
     bit: Optional[date] = None,
     lig: List[str] = Query(default=[]),
+    lig_id: List[int] = Query(default=[]),
+    oran: List[str] = Query(default=[]),
     oran_alan: Optional[str] = None,
-    oran_asama: str = Query("acilis", pattern="^(acilis|kapanis)$"),
+    oran_asama: str = Query("acilis", pattern="^(acilis|kapanis|arsiv)$"),
     oran_min: Optional[float] = None,
     oran_max: Optional[float] = None,
     limit: int = Query(200, ge=1, le=1000),
@@ -149,16 +180,32 @@ def maclar(
     if lig:
         kosul.append("m.lig_kodu = any(%s)")
         par.append(lig)
+    if lig_id:
+        kosul.append("m.lig_id = any(%s)")
+        par.append(lig_id)
+    tablo = TABLO[oran_asama]
     if oran_alan:
         if oran_alan not in ODDS:
             raise HTTPException(400, "bilinmeyen oran alani")
-        tablo = "a" if oran_asama == "acilis" else "k"
         if oran_min is not None:
             kosul.append(f"{tablo}.{oran_alan} >= %s")
             par.append(oran_min)
         if oran_max is not None:
             kosul.append(f"{tablo}.{oran_alan} <= %s")
             par.append(oran_max)
+    # Coklu oran filtresi: oran=alan:min:max (min veya max bos birakilabilir)
+    for f in oran:
+        parca = f.split(":")
+        if len(parca) != 3 or parca[0] not in ODDS:
+            raise HTTPException(400, "oran bicimi: alan:min:max")
+        alan = parca[0]
+        lo, hi = sayi_oku(parca[1]), sayi_oku(parca[2])
+        if lo is not None:
+            kosul.append(f"{tablo}.{alan} >= %s")
+            par.append(lo)
+        if hi is not None:
+            kosul.append(f"{tablo}.{alan} <= %s")
+            par.append(hi)
     sql = SECIM + " where " + " and ".join(kosul) + " order by m.tarih, m.id limit %s"
     par.append(limit)
     with db() as c:
@@ -175,3 +222,4 @@ def mac(mac_id: int):
     o = ozet(r)
     o["fark"] = fark(r["acilis"], r["kapanis"])
     return o
+</parameter>
