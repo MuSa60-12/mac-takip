@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -123,29 +124,39 @@ def satirlar(veri):
     return out
 
 
+TOPLU = None
+
+
+def toplu():
+    """Gunsuz toplu uc: son gunler + gelecek gunler tek istekte gelir. Bir calismada bir kez cekilir."""
+    global TOPLU
+    if TOPLU is None:
+        TOPLU = satirlar(program_cek("-1", 0, 2, 1))
+        gunler = Counter(k["tarih"].date() for k in TOPLU)
+        print("toplu uc:", len(TOPLU), "mac;", ", ".join(f"{g:%d.%m} {n}" for g, n in sorted(gunler.items())))
+    return TOPLU
+
+
+def toplu_sec(gun):
+    bas = datetime.combine(gun, datetime.min.time(), tzinfo=TR)
+    son = bas + timedelta(days=1, hours=6)  # gece yarisindan sonraki maclar onceki gunun programinda
+    sec = [k for k in toplu() if bas <= k["tarih"] < son]
+    oranli = sum(1 for k in sec if k["ms1"] is not None)
+    print(f"toplu uctan {gun}: {len(sec)} secildi, {oranli} oranli")
+    return sec
+
+
 def gun_cek(gun):
     bugun = datetime.now(TR).date()
-    if gun > bugun + timedelta(days=1):
-        # Program en fazla yarini yayinlar; ilerideki gunler 403 verir, bekleme/yeniden deneme yok.
+    gp = gun.strftime("%d.%m.%Y")
+    if gun <= bugun:
+        # Bugun ve gecmis gunler once gunluk uctan denenir; 403 verirse toplu uca gecilir.
         try:
-            return satirlar(program_cek(gun.strftime("%d.%m.%Y"), 1, 1))
-        except Exception:
-            return []
-    try:
-        # Gecmis gun 403 verince bekleme bosa gider: tek deneme, sonra toplu uc.
-        return satirlar(program_cek(gun.strftime("%d.%m.%Y"), 1, 3 if gun >= bugun else 1))
-    except Exception as e:
-        if gun >= bugun:
-            raise
-        print("HATA", gun, e, "-> toplu uca geciliyor")
-    # Gecmis gun 403 verirse: gunsuz toplu uc (son gunler + gelecek), gune gore suzulur.
-    kay = satirlar(program_cek("-1", 0, 2, 1))  # probe: yalnizca sortDir=1 ile 200 doner
-    bas = datetime.combine(gun, datetime.min.time(), tzinfo=TR)
-    son = bas + timedelta(days=1, hours=6)
-    sec = [k for k in kay if bas <= k["tarih"] < son]
-    oranli = sum(1 for k in sec if k["ms1"] is not None)
-    print(f"toplu uc: {len(kay)} mac geldi, {gun} icin {len(sec)} secildi, {oranli} oranli")
-    return sec
+            return satirlar(program_cek(gp, 1, 3 if gun == bugun else 1))
+        except Exception as e:
+            print("HATA", gun, e, "-> toplu uca geciliyor")
+    # Gelecek gunler gunluk uctan 403 verdigi icin dogrudan toplu uctan alinir.
+    return toplu_sec(gun)
 
 
 def baglan():
