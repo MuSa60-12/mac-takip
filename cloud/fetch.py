@@ -286,13 +286,49 @@ def sonuc():
     print(len(kay), "skorlu mac goruldu, degisenler guncellendi")
 
 
-MODLAR = {"acilis": acilis, "kapanis": kapanis, "sonuc": sonuc}
+def teshis():
+    """Sayfanin gun secimini nasil yaptigini log'a yazar (veritabani kullanmaz)."""
+    from urllib.parse import urljoin
+    sayfa = BASE + "/Genis-Iddaa-Programi"
+    oturum()
+    r = sc.get(sayfa, timeout=20)
+    html = r.text
+    print("sayfa:", r.status_code, len(html), "bayt")
+    print("gun secenekleri:", re.findall(r'<option[^>]*value=["\']([^"\']*)["\'][^>]*>\s*([^<]{0,30})', html)[:14])
+    srcs = re.findall(r'<script[^>]+src=["\']([^"\']+)["\']', html)
+    print("scriptler:", srcs)
+    anahtar = re.compile(r"ProgramDataHandler|[?&]day=|[\"']day[\"']\s*:|selectedDay|changeDay|getDay", re.I)
+
+    def tara(ad, metin):
+        n = 0
+        for m in anahtar.finditer(metin):
+            n += 1
+            if n > 12:
+                break
+            parca = metin[max(0, m.start() - 160): m.end() + 200].replace("\n", " ").replace("\r", " ")
+            print(f"[{ad}#{n}]", " ".join(parca.split()))
+        print(f"[{ad}] eslesme:", n)
+
+    tara("html", html)
+    for u in srcs:
+        tam_url = urljoin(sayfa, u)
+        if "mackolik" not in tam_url:
+            continue
+        try:
+            js_metin = sc.get(tam_url, timeout=20).text
+        except Exception as e:
+            print("script alinamadi", tam_url, e)
+            continue
+        tara(tam_url.split("/")[-1][:40], js_metin)
+
+
+MODLAR = {"acilis": acilis, "kapanis": kapanis, "sonuc": sonuc, "teshis": teshis}
 
 if __name__ == "__main__":
     mod = sys.argv[1] if len(sys.argv) > 1 else "kapanis"
     if mod not in MODLAR:
-        sys.exit("mod: acilis, kapanis veya sonuc")
-    IZIN = izinli_ligler()
+        sys.exit("mod: acilis, kapanis, sonuc veya teshis")
+    IZIN = izinli_ligler() if mod != "teshis" else None
     print("izinli lig:", "filtre yok" if IZIN is None else len(IZIN))
     MODLAR[mod]()
     print("lig filtresiyle atlanan:", ATLANAN)
