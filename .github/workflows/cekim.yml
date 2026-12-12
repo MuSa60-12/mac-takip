@@ -6,12 +6,8 @@ on:
         description: acilis, kapanis veya sonuc
         required: true
         default: kapanis
-  schedule:
-    - cron: "10 */3 * * *"
-    - cron: "20 21 * * *"
-    - cron: "*/15 * * * *"
 concurrency:
-  group: cekim-${{ github.event.inputs.mod || 'zamanli' }}
+  group: cekim-${{ github.event.inputs.mod }}
   cancel-in-progress: false
 jobs:
   cek:
@@ -28,4 +24,4 @@ jobs:
       - run: python cloud/fetch.py "$MOD"
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          MOD: ${{ github.event.inputs.mod || (github.event.schedule == '10 */3 * * *' && 'acilis') || (github.event.schedule == '20 21 * * *' && 'sonuc') || 'kapanis' }}
+          MOD: ${{ github.event.inputs.mod }}
