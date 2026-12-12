@@ -131,7 +131,7 @@ def toplu():
     """Gunsuz toplu uc: son gunler + gelecek gunler tek istekte gelir. Bir calismada bir kez cekilir."""
     global TOPLU
     if TOPLU is None:
-        TOPLU = satirlar(program_cek("-1", 0, 2, 1))
+        TOPLU = satirlar(program_cek("-1", 0, 3, 1))
         gunler = Counter(k["tarih"].date() for k in TOPLU)
         print("toplu uc:", len(TOPLU), "mac;", ", ".join(f"{g:%d.%m} {n}" for g, n in sorted(gunler.items())))
     return TOPLU
@@ -146,16 +146,24 @@ def toplu_sec(gun):
     return sec
 
 
+# (sortDir, np) biçimleri: Mackolik bazı biçimlere gün bazında 403 veriyor; gözlenen çalışanlar önce.
+KOMBINLER = [(1, 0), (-1, 1), (-1, 0), (1, 1)]
+
+
 def gun_cek(gun):
     bugun = datetime.now(TR).date()
     gp = gun.strftime("%d.%m.%Y")
-    if gun <= bugun:
-        # Bugun ve gecmis gunler once gunluk uctan denenir; 403 verirse toplu uca gecilir.
-        try:
-            return satirlar(program_cek(gp, 1, 3 if gun == bugun else 1))
-        except Exception as e:
-            print("HATA", gun, e, "-> toplu uca geciliyor")
-    # Gelecek gunler gunluk uctan 403 verdigi icin dogrudan toplu uctan alinir.
+    if gun <= bugun + timedelta(days=4):
+        son = None
+        for sd, npv in KOMBINLER:
+            try:
+                kay = satirlar(program_cek(gp, npv, 1, sd))
+                print(f"{gun}: gunluk uc (sortDir={sd}, np={npv}) {len(kay)} mac")
+                return kay
+            except Exception as e:
+                son = e
+        print("HATA", gun, "tum bicimler basarisiz:", str(son)[:70], "-> toplu uca geciliyor")
+    # Programin yayinlanmadigi uzak gunler ve gunluk uclarin hepsi 403 verirse toplu uctan secilir.
     return toplu_sec(gun)
 
 
@@ -369,13 +377,61 @@ def deneme():
         print("combo hata", str(e)[:90])
 
 
-MODLAR = {"acilis": acilis, "kapanis": kapanis, "sonuc": sonuc, "teshis": teshis, "deneme": deneme}
+def sayim():
+    """Ham yanittaki gun basligi sayilarini, ayristirilamayan ve basliktan farkli tarihli satirlari yazar."""
+    oturum()
+    bugun = datetime.now(TR).date()
+
+    def gp(n):
+        return (bugun + timedelta(days=n)).strftime("%d.%m.%Y")
+
+    def sirala(d):
+        try:
+            g, a_, y = str(d).split(".")
+            return (int(y), int(a_), int(g))
+        except Exception:
+            return (0, 0, 0)
+
+    istekler = [("toplu", "-1", 0, 1), ("bugun", gp(0), 1, -1), ("yarin", gp(1), 0, 1)]
+    for ad, gun, npv, sd in istekler:
+        try:
+            veri = program_cek(gun, npv, 3, sd)
+        except Exception as e:
+            print(f"== {ad}: istek basarisiz", str(e)[:70])
+            continue
+        ham, ayri, dusen, ornek, idler = Counter(), Counter(), Counter(), [], []
+        for g in veri.get("m", []):
+            d = g.get("d")
+            for m in g.get("m", []):
+                ham[d] += 1
+                try:
+                    idler.append(int(m[0]))
+                    tarih = m[7] or d
+                    datetime.strptime(f"{tarih} {m[6]}", "%d.%m.%Y %H:%M")
+                    if m[7] and m[7] != d:
+                        ayri[(d, m[7])] += 1
+                        if len(ornek) < 6:
+                            ornek.append((m[0], m[1], m[3], m[6], m[7], d))
+                except Exception as e:
+                    dusen[type(e).__name__] += 1
+                    if len(ornek) < 6:
+                        ornek.append(("HATA", str(m)[:110]))
+        print(f"== {ad} (day={gun}, np={npv}, sortDir={sd}): {sum(ham.values())} ham satir, {len(set(idler))} benzersiz id")
+        print("ham baslik sayilari:", ", ".join(f"{k} {v}" for k, v in sorted(ham.items(), key=lambda x: sirala(x[0]))))
+        print("m[7] baslikla farkli:", dict(ayri) or "yok")
+        print("ayristirilamayan:", dict(dusen) or "yok")
+        for o in ornek:
+            print("  ornek:", o)
+        time.sleep(1)
+
+
+MODLAR = {"acilis": acilis, "kapanis": kapanis, "sonuc": sonuc, "teshis": teshis, "deneme": deneme, "sayim": sayim}
 
 if __name__ == "__main__":
     mod = sys.argv[1] if len(sys.argv) > 1 else "kapanis"
     if mod not in MODLAR:
-        sys.exit("mod: acilis, kapanis, sonuc, teshis veya deneme")
-    IZIN = izinli_ligler() if mod not in ("teshis", "deneme") else None
+        sys.exit("mod: acilis, kapanis, sonuc, teshis, deneme veya sayim")
+    IZIN = izinli_ligler() if mod not in ("teshis", "deneme", "sayim") else None
     print("izinli lig:", "filtre yok" if IZIN is None else len(IZIN))
     MODLAR[mod]()
     print("lig filtresiyle atlanan:", ATLANAN)
