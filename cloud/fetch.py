@@ -38,6 +38,7 @@ sc = None
 hazir = False
 IZIN = None  # izinli_ligler tablosundaki lig kodlari; None ise filtre yok
 ATLANAN = 0
+ATLANAN_LIG = {}  # lig_kodu -> {mac_id: 'ev - dep'}; hangi liglerin eleniyor oldugunu gostermek icin
 
 
 def kur():
@@ -117,6 +118,7 @@ def satirlar(veri):
                     k[ad] = sayi(m[i])
                 if IZIN is not None and k["lig_kodu"] not in IZIN:
                     ATLANAN += 1
+                    ATLANAN_LIG.setdefault(k["lig_kodu"], {})[k["id"]] = f'{k["ev_ad"]} - {k["dep_ad"]}'
                     continue
                 out.append(k)
             except (IndexError, TypeError, ValueError):
@@ -437,3 +439,5 @@ if __name__ == "__main__":
     print("izinli lig:", "filtre yok" if IZIN is None else len(IZIN))
     MODLAR[mod]()
     print("lig filtresiyle atlanan:", ATLANAN)
+    for kod, v in sorted(ATLANAN_LIG.items(), key=lambda x: -len(x[1]))[:12]:
+        print(f"  atlanan lig {kod}: {len(v)} mac, ornek: {next(iter(v.values()))}")
