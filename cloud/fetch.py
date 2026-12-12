@@ -217,7 +217,7 @@ def tekil(kay):
 
 def acilis():
     bugun = datetime.now(TR).date()
-    gun_sayisi = 8
+    gun_sayisi = 6  # dun .. bugun+4: program en fazla ~3 gun sonrasini gosterir, daha uzaktaki tekil satirlar alinmaz
     hata = 0
     with baglan() as c, c.cursor() as cur:
         # Dun de taranir: Mackolik gece yarisindan sonraki maclari onceki gunun programinda verir.
@@ -399,11 +399,12 @@ def sayim():
         except Exception as e:
             print(f"== {ad}: istek basarisiz", str(e)[:70])
             continue
-        ham, ayri, dusen, ornek, idler = Counter(), Counter(), Counter(), [], []
+        ham, ayri, dusen, ornek, idler, saat = Counter(), Counter(), Counter(), [], [], {}
         for g in veri.get("m", []):
             d = g.get("d")
             for m in g.get("m", []):
                 ham[d] += 1
+                saat.setdefault(d, []).append(str(m[6]))
                 try:
                     idler.append(int(m[0]))
                     tarih = m[7] or d
@@ -418,6 +419,7 @@ def sayim():
                         ornek.append(("HATA", str(m)[:110]))
         print(f"== {ad} (day={gun}, np={npv}, sortDir={sd}): {sum(ham.values())} ham satir, {len(set(idler))} benzersiz id")
         print("ham baslik sayilari:", ", ".join(f"{k} {v}" for k, v in sorted(ham.items(), key=lambda x: sirala(x[0]))))
+        print("saat araligi:", ", ".join(f"{k} {min(v)}-{max(v)}" for k, v in sorted(saat.items(), key=lambda x: sirala(x[0]))))
         print("m[7] baslikla farkli:", dict(ayri) or "yok")
         print("ayristirilamayan:", dict(dusen) or "yok")
         for o in ornek:
