@@ -1,0 +1,287 @@
+"""Bulut cekim: Mackolik program ucu -> Neon.
+Kullanim: python cloud/fetch.py acilis|kapanis|sonuc"""
+import json
+import os
+import re
+import sys
+import time
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import cloudscraper
+import psycopg
+
+TR = ZoneInfo("Europe/Istanbul")
+BASE = "https://arsiv.mackolik.com"
+ORAN = {
+    "ms1": 16, "msx": 17, "ms2": 18,
+    "cs1x": 19, "cs12": 20, "csx2": 21,
+    "au25_alt": 22, "au25_ust": 23,
+    "tga_01": 29, "tga_23": 30, "tga_45": 31, "tga_6p": 32,
+    "iy1": 33, "iyx": 34, "iy2": 35,
+    "kg_var": 39, "kg_yok": 40,
+    "iyau15_alt": 42, "iyau15_ust": 43,
+    "au15_alt": 44, "au15_ust": 45,
+    "au35_alt": 46, "au35_ust": 47,
+}
+ODDS = list(ORAN)
+
+BITIS_DK = 120  # baslangictan bu kadar dk sonra mac bitmis sayilir, skor ancak o zaman yazilir
+BASLIK = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+    "Accept": "*/*",
+    "Accept-Language": "tr,en-US;q=0.9,en;q=0.8",
+}
+sc = None
+hazir = False
+IZIN = None  # izinli_ligler tablosundaki lig kodlari; None ise filtre yok
+ATLANAN = 0
+
+
+def kur():
+    global sc, hazir
+    sc = cloudscraper.create_scraper()
+    sc.headers.update(BASLIK)
+    hazir = False
+
+
+kur()
+
+
+def oturum():
+    global hazir
+    if not hazir:
+        sc.get(BASE + "/Genis-Iddaa-Programi", timeout=20)
+        hazir = True
+
+
+def js(raw):
+    s = re.sub(r'([{,])(\w+):', r'\1"\2":', raw)
+    return json.loads(s.replace("'", '"'))
+
+
+def sayi(x):
+    try:
+        v = float(str(x).replace(",", "."))
+    except ValueError:
+        return None
+    return v if v > 0 else None
+
+
+def tam(x):
+    try:
+        return int(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def program_cek(gun_param, np, deneme=3, sort_dir=-1):
+    """Program ucunu ister; 403/gecici hatada yeni oturumla yeniden dener."""
+    for d in range(deneme):
+        try:
+            oturum()
+            r = sc.get(
+                BASE + "/AjaxHandlers/ProgramDataHandler.ashx",
+                params={"type": 6, "sortValue": "DATE", "day": gun_param,
+                        "sort": -1, "sortDir": sort_dir, "groupId": -1, "np": np, "sport": 1},
+                headers={"Referer": BASE + "/Genis-Iddaa-Programi",
+                         "X-Requested-With": "XMLHttpRequest"},
+                timeout=20)
+            r.raise_for_status()
+            return js(r.text)
+        except Exception as e:
+            if d == deneme - 1:
+                raise
+            print(f"yeniden deneniyor ({d + 1}/{deneme - 1}) {gun_param}: {e}")
+            time.sleep(3 * (d + 1))
+            kur()
+
+
+def satirlar(veri):
+    global ATLANAN
+    sinir = datetime.now(TR) - timedelta(minutes=BITIS_DK)
+    out = []
+    for g in veri.get("m", []):
+        for m in g.get("m", []):
+            try:
+                tarih = m[7] or g.get("d")
+                t = datetime.strptime(f"{tarih} {m[6]}", "%d.%m.%Y %H:%M").replace(tzinfo=TR)
+                biten = t <= sinir  # baslamamis macin 0-0'i skor sayilmaz
+                k = {"id": int(m[0]), "tarih": t, "ev_ad": m[1], "dep_ad": m[3],
+                     "skor_ev": tam(m[8]) if biten else None,
+                     "skor_dep": tam(m[9]) if biten else None,
+                     "lig_kodu": str(m[26])}
+                for ad, i in ORAN.items():
+                    k[ad] = sayi(m[i])
+                if IZIN is not None and k["lig_kodu"] not in IZIN:
+                    ATLANAN += 1
+                    continue
+                out.append(k)
+            except (IndexError, TypeError, ValueError):
+                continue
+    return out
+
+
+def gun_cek(gun):
+    bugun = datetime.now(TR).date()
+    if gun > bugun + timedelta(days=1):
+        # Program en fazla yarini yayinlar; ilerideki gunler 403 verir, bekleme/yeniden deneme yok.
+        try:
+            return satirlar(program_cek(gun.strftime("%d.%m.%Y"), 1, 1))
+        except Exception:
+            return []
+    try:
+        # Gecmis gun 403 verince bekleme bosa gider: tek deneme, sonra toplu uc.
+        return satirlar(program_cek(gun.strftime("%d.%m.%Y"), 1, 3 if gun >= bugun else 1))
+    except Exception as e:
+        if gun >= bugun:
+            raise
+        print("HATA", gun, e, "-> toplu uca geciliyor")
+    # Gecmis gun 403 verirse: gunsuz toplu uc (son gunler + gelecek), gune gore suzulur.
+    kay = satirlar(program_cek("-1", 0, 2, 1))  # probe: yalnizca sortDir=1 ile 200 doner
+    bas = datetime.combine(gun, datetime.min.time(), tzinfo=TR)
+    son = bas + timedelta(days=1, hours=6)
+    sec = [k for k in kay if bas <= k["tarih"] < son]
+    oranli = sum(1 for k in sec if k["ms1"] is not None)
+    print(f"toplu uc: {len(kay)} mac geldi, {gun} icin {len(sec)} secildi, {oranli} oranli")
+    return sec
+
+
+def baglan():
+    return psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=30)
+
+
+def izinli_ligler():
+    """izinli_ligler tablosundaki kodlar. Yeni lig eklemek icin o tabloya satir ekle.
+    Tablo yok/bos ise ya da LIG_FILTRE=0 ise None doner (filtre uygulanmaz)."""
+    if os.environ.get("LIG_FILTRE") == "0":
+        return None
+    try:
+        with baglan() as c, c.cursor() as cur:
+            cur.execute("select lig_kodu from izinli_ligler")
+            kodlar = {r[0] for r in cur.fetchall()}
+    except Exception as e:
+        print("izinli_ligler okunamadi, filtre uygulanmiyor:", e)
+        return None
+    return kodlar or None
+
+
+def maclari_yaz(cur, kay):
+    cur.executemany(
+        """insert into matches (id, tarih, ev_ad, dep_ad, skor_ev, skor_dep, lig_kodu)
+           values (%(id)s, %(tarih)s, %(ev_ad)s, %(dep_ad)s, %(skor_ev)s, %(skor_dep)s, %(lig_kodu)s)
+           on conflict (id) do update set tarih = excluded.tarih,
+             ev_ad = excluded.ev_ad, dep_ad = excluded.dep_ad,
+             skor_ev = coalesce(excluded.skor_ev, matches.skor_ev),
+             skor_dep = coalesce(excluded.skor_dep, matches.skor_dep),
+             lig_kodu = excluded.lig_kodu, guncelleme = now()""", kay)
+
+
+def oran_yaz(cur, kay, asama):
+    kolon = ", ".join(ODDS)
+    yer = ", ".join(f"%({a})s" for a in ODDS)
+    if asama == "acilis":
+        son = "on conflict (mac_id, asama) do nothing"
+    else:
+        guncel = ", ".join(f"{a} = excluded.{a}" for a in ODDS)
+        son = f"on conflict (mac_id, asama) do update set {guncel}, alinma = now()"
+    cur.executemany(
+        f"insert into odds_snapshots (mac_id, asama, {kolon}) "
+        f"values (%(id)s, '{asama}', {yer}) {son}", kay)
+
+
+def tekil(kay):
+    """Ayni mac iki gunun programinda gorunurse tek kayit birakir."""
+    return list({k["id"]: k for k in kay}.values())
+
+
+def acilis():
+    bugun = datetime.now(TR).date()
+    gun_sayisi = 8
+    hata = 0
+    with baglan() as c, c.cursor() as cur:
+        # Dun de taranir: Mackolik gece yarisindan sonraki maclari onceki gunun programinda verir.
+        for i in range(-1, gun_sayisi - 1):
+            gun = bugun + timedelta(days=i)
+            try:
+                kay = gun_cek(gun)
+            except Exception as e:
+                hata += 1
+                print("HATA", gun, e)
+                continue
+            kay = tekil(kay)
+            maclari_yaz(cur, kay)
+            simdi = datetime.now(TR)
+            oranli = [k for k in kay if k["ms1"] is not None and k["tarih"] > simdi]
+            oran_yaz(cur, oranli, "acilis")
+            c.commit()
+            print(gun, len(kay), "mac,", len(oranli), "oranli")
+    if hata == gun_sayisi:
+        sys.exit(1)
+
+
+def kapanis(min_dk=1, max_dk=16):
+    simdi = datetime.now(TR)
+    alt = simdi + timedelta(minutes=min_dk)
+    ust = simdi + timedelta(minutes=max_dk)
+    # Gece yarisindan sonraki maclar bir onceki gunun programinda listelenir,
+    # bu yuzden pencerenin gunu, bir onceki gun ve (gece yarisi gecilirse) ertesi gun taranir.
+    gunler = {alt.date(), ust.date()}
+    if alt.hour < 8:  # dunun programi yalnizca gece pencerelerinde gerekir (toplu uc agir)
+        gunler.add(alt.date() - timedelta(days=1))
+    gunler = sorted(gunler)
+    kay, hata = [], 0
+    for gun in gunler:
+        try:
+            kay += gun_cek(gun)
+        except Exception as e:
+            hata += 1
+            print("HATA", gun, e)
+    if hata == len(gunler):
+        sys.exit(1)
+    hedef = tekil([k for k in kay if k["ms1"] is not None and alt <= k["tarih"] < ust])
+    if not hedef:
+        print("Kapanis penceresinde mac yok (veritabanina baglanilmadi)")
+        return
+    with baglan() as c, c.cursor() as cur:
+        maclari_yaz(cur, hedef)
+        oran_yaz(cur, hedef, "kapanis")
+        c.commit()
+    print(len(hedef), "macin kapanisi yazildi")
+
+
+def sonuc():
+    bugun = datetime.now(TR).date()
+    kay = []
+    for i in (-1, 0):
+        gun = bugun + timedelta(days=i)
+        try:
+            kay += [k for k in gun_cek(gun)
+                    if k["skor_ev"] is not None and k["skor_dep"] is not None]
+        except Exception as e:
+            print("HATA", gun, e)
+    if not kay:
+        print("Skorlu mac yok (veritabanina baglanilmadi)")
+        return
+    kay = tekil(kay)
+    with baglan() as c, c.cursor() as cur:
+        cur.executemany(
+            "update matches set skor_ev = %(skor_ev)s, skor_dep = %(skor_dep)s, "
+            "guncelleme = now() where id = %(id)s and "
+            "(skor_ev is distinct from %(skor_ev)s or skor_dep is distinct from %(skor_dep)s)",
+            kay)
+        c.commit()
+    print(len(kay), "skorlu mac goruldu, degisenler guncellendi")
+
+
+MODLAR = {"acilis": acilis, "kapanis": kapanis, "sonuc": sonuc}
+
+if __name__ == "__main__":
+    mod = sys.argv[1] if len(sys.argv) > 1 else "kapanis"
+    if mod not in MODLAR:
+        sys.exit("mod: acilis, kapanis veya sonuc")
+    IZIN = izinli_ligler()
+    print("izinli lig:", "filtre yok" if IZIN is None else len(IZIN))
+    MODLAR[mod]()
+    print("lig filtresiyle atlanan:", ATLANAN)
