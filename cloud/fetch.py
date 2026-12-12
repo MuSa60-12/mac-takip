@@ -322,13 +322,60 @@ def teshis():
         tara(tam_url.split("/")[-1][:40], js_metin)
 
 
-MODLAR = {"acilis": acilis, "kapanis": kapanis, "sonuc": sonuc, "teshis": teshis}
+def deneme():
+    """Farkli istek bicimlerini dener, hangisinin 200 verdigini ve hangi gunlerin geldigini yazar."""
+    oturum()
+    bugun = datetime.now(TR).date()
+
+    def gp(n):
+        return (bugun + timedelta(days=n)).strftime("%d.%m.%Y")
+
+    basliklar = {"Referer": BASE + "/Genis-Iddaa-Programi", "X-Requested-With": "XMLHttpRequest"}
+    secenekler = [
+        ("kontrol bugun sd-1 np1", gp(0), -1, 1),
+        ("bugun sd1 np1", gp(0), 1, 1),
+        ("yarin sd1 np1", gp(1), 1, 1),
+        ("yarin sd1 np0", gp(1), 1, 0),
+        ("yarin sd-1 np0", gp(1), -1, 0),
+        ("dun sd1 np0", gp(-1), 1, 0),
+        ("+3 gun sd1 np1", gp(3), 1, 1),
+        ("ofset 1 sd1 np1", "1", 1, 1),
+        ("toplu -1 sd1 np1", "-1", 1, 1),
+        ("toplu -1 sd1 np0", "-1", 1, 0),
+    ]
+    for ad, gun, sd, npv in secenekler:
+        try:
+            r = sc.get(BASE + "/AjaxHandlers/ProgramDataHandler.ashx",
+                       params={"type": 6, "sortValue": "DATE", "day": gun, "sort": -1,
+                               "sortDir": sd, "groupId": -1, "np": npv, "sport": 1},
+                       headers=basliklar, timeout=20)
+            if r.ok:
+                kay = satirlar(js(r.text))
+                gunler = Counter(k["tarih"].date() for k in kay)
+                print(f"{ad} (day={gun}) -> {r.status_code}, {len(kay)} mac;",
+                      ", ".join(f"{g:%d.%m} {n}" for g, n in sorted(gunler.items())))
+            else:
+                print(f"{ad} (day={gun}) -> {r.status_code}")
+        except Exception as e:
+            print(f"{ad} (day={gun}) -> hata", str(e)[:90])
+        time.sleep(1)
+    try:
+        r = sc.get(BASE + "/AjaxHandlers/ProgramComboHandler.ashx",
+                   params={"sport": 1, "type": 6, "sortValue": "DATE", "week": "", "day": "-1",
+                           "sortDir": 1, "groupId": -1, "np": 1},
+                   headers=basliklar, timeout=20)
+        print("combo:", r.status_code, " ".join(r.text.split())[:900])
+    except Exception as e:
+        print("combo hata", str(e)[:90])
+
+
+MODLAR = {"acilis": acilis, "kapanis": kapanis, "sonuc": sonuc, "teshis": teshis, "deneme": deneme}
 
 if __name__ == "__main__":
     mod = sys.argv[1] if len(sys.argv) > 1 else "kapanis"
     if mod not in MODLAR:
-        sys.exit("mod: acilis, kapanis, sonuc veya teshis")
-    IZIN = izinli_ligler() if mod != "teshis" else None
+        sys.exit("mod: acilis, kapanis, sonuc, teshis veya deneme")
+    IZIN = izinli_ligler() if mod not in ("teshis", "deneme") else None
     print("izinli lig:", "filtre yok" if IZIN is None else len(IZIN))
     MODLAR[mod]()
     print("lig filtresiyle atlanan:", ATLANAN)
