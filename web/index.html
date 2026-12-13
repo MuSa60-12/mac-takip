@@ -64,6 +64,14 @@ h3.gun{margin:14px 2px 6px;font-size:13px;color:var(--soluk);font-weight:600;let
 .alt{text-align:center;color:var(--soluk);font-size:12px;margin-top:18px}
 .fs{display:flex;gap:6px;margin:8px 0;align-items:center}.fs>*{min-width:0}.fs select{flex:2.4}.fs input{flex:1}.fs button{background:#0b1424;border:1px solid var(--kenar);border-radius:8px;min-width:36px;height:40px;cursor:pointer;color:var(--soluk)}
 .ligad{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#detayekran{position:fixed;inset:0;z-index:20;background:var(--bg);overflow:auto}
+.dust{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top)) 14px 10px;background:rgba(11,18,32,.97);border-bottom:1px solid var(--kenar)}
+.dust b{font-size:16px;min-width:0}
+.geri{background:var(--kart);border:1px solid var(--kenar);border-radius:8px;height:36px;padding:0 12px;cursor:pointer;white-space:nowrap}
+#detaygovde{padding-bottom:calc(40px + env(safe-area-inset-bottom))}
+.pz{border-top:1px solid var(--kenar);padding:8px 0}
+.pz-ad{font-weight:600;margin-bottom:6px}
+.pz-sat{margin-bottom:6px}
 </style>
 </head>
 <body>
@@ -102,6 +110,9 @@ h3.gun{margin:14px 2px 6px;font-size:13px;color:var(--soluk);font-weight:600;let
         <button data-gun="w">Son 7 gün</button>
         <button data-gun="a">Tüm arşiv</button>
       </div>
+      <div class="satir">
+        <label>Sıralama<select id="sira"><option value="eski">Eskiden yeniye</option><option value="yeni">Yeniden eskiye</option></select></label>
+      </div>
       <details>
         <summary>Ligler <span id="ligsayi">(hepsi)</span></summary>
         <input id="ligara" placeholder="Lig, ülke veya kod ara" autocomplete="off">
@@ -120,9 +131,17 @@ h3.gun{margin:14px 2px 6px;font-size:13px;color:var(--soluk);font-weight:600;let
 
     <div id="bilgi" class="soluk kucuk"></div>
     <main id="liste"></main>
-    <div class="alt">Maç Takip v0.2 · ▼ oran düştü · ▲ oran yükseldi</div>
+    <div class="alt">Maç Takip v0.3 · ▼ oran düştü · ▲ oran yükseldi</div>
   </div>
 </div>
+
+<section id="detayekran" hidden>
+  <header class="dust">
+    <button id="detaygeri" class="geri" type="button">‹ Liste</button>
+    <b id="detaybaslik" class="ligad">…</b>
+  </header>
+  <div class="sar" id="detaygovde"></div>
+</section>
 
 <script>
 'use strict';
@@ -168,6 +187,13 @@ function saatTR(iso) {
   return d.toLocaleString('tr-TR', { timeZone: 'Europe/Istanbul', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
+function tamTarih(iso) {
+  if (!iso) return '–';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString('tr-TR', { timeZone: 'Europe/Istanbul', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
 function goster(ad) {
   $('giris').hidden = ad !== 'giris';
   $('uygulama').hidden = ad !== 'uygulama';
@@ -176,6 +202,7 @@ function goster(ad) {
 function cikis(mesaj) {
   try { localStorage.removeItem(KEY); } catch (e) { /* yok say */ }
   anahtar = '';
+  detayGizle();
   goster('giris');
   $('giris-mesaj').textContent = mesaj || '';
 }
@@ -250,7 +277,7 @@ function ciz(veri) {
     parca.push(kart(m));
   }
   $('liste').innerHTML = parca.join('') || '<div class="bos">Bu filtreyle maç yok. Tarih aralığını genişlet ya da Tüm arşiv\'i seç.</div>';
-  $('bilgi').textContent = veri.adet + ' maç' + (veri.adet >= 500 ? ' (ilk 500 maç gösteriliyor, filtreyi daralt)' : '');
+  $('bilgi').textContent = veri.adet + ' maç' + (veri.adet >= 500 ? (' (' + ($('sira').value === 'yeni' ? 'en yeni' : 'ilk') + ' 500 maç gösteriliyor, filtreyi daralt)') : '');
 }
 
 async function getir() {
@@ -261,7 +288,7 @@ async function getir() {
   const t = setTimeout(() => { $('bilgi').textContent = 'Sunucu uyanıyor, bu bir dakika sürebilir…'; }, 6000);
   try {
     const bas = $('bas').value, bit = $('bit').value || bas;
-    const p = [['bas', bas], ['bit', bit], ['limit', 500]];
+    const p = [['bas', bas], ['bit', bit], ['limit', 500], ['sira', $('sira').value]];
     for (const l of seciliLig) p.push(['lig', l]);
     const fl = filtreOku();
     if (fl.length) {
@@ -324,6 +351,75 @@ function filtreSayiYaz() {
   $('filtresayi').textContent = n ? '(' + n + ' aktif)' : '(yok)';
 }
 
+let detayNo = 0;
+let hashGecmis = false;
+let sonPz = [];
+
+function pazarHtml(pz, ara) {
+  const q = String(ara || '').trim().toLowerCase();
+  const liste = q ? pz.filter(p => String(p.ad).toLowerCase().includes(q)) : pz;
+  return liste.map(p => '<div class="pz"><div class="pz-ad">' + esc(p.ad) + '</div>' +
+    p.satirlar.map(s => '<div class="pz-sat">' + (s.sov !== '0' ? '<div class="soluk kucuk">Çizgi ' + esc(String(s.sov).replace('.', ',')) + '</div>' : '') +
+      '<div class="oranlar">' + s.sonuclar.map(o => '<div class="oran"><span class="et">' + esc(o.ad == null ? ('#' + o.no) : o.ad) + '</span><span class="ac">' + f2(o.oran) + '</span></div>').join('') + '</div></div>').join('') +
+    '</div>').join('') || '<div class="bos">Eşleşen pazar yok</div>';
+}
+
+function detayCiz(m) {
+  const ust = [m.lig_ad || ('lig ' + m.lig_kodu), m.lig_ulke, m.sezon].filter(Boolean).join(' · ');
+  const skor = m.skor ? m.skor[0] + '-' + m.skor[1] + (m.iy ? ' (İY ' + m.iy[0] + '-' + m.iy[1] + ')' : '') : '';
+  sonPz = m.pazarlar || [];
+  $('detaybaslik').textContent = (m.ev || '') + ' – ' + (m.dep || '');
+  $('detaygovde').innerHTML =
+    '<div class="kart"><div class="soluk kucuk">' + esc(ust) + '</div>' +
+    '<div class="takim" style="font-size:17px">' + esc(m.ev) + ' <span class="tire">–</span> ' + esc(m.dep) + '</div>' +
+    '<div class="ust-satir"><span class="saat">' + esc(tamTarih(m.tarih)) + '</span>' + (skor ? '<span class="skor">' + esc(skor) + '</span>' : '') + '</div></div>' +
+    '<div class="kart"><b>Ana pazarlar</b>' + detayHtml(m) + '</div>' +
+    '<div class="kart"><b>Diğer pazarlar</b> <span class="soluk kucuk">(' + sonPz.length + ')</span>' +
+    (sonPz.length ? '<input id="pazarara" placeholder="Pazar ara" autocomplete="off" style="margin:8px 0">' : '') +
+    '<div id="pazarlar">' + (sonPz.length ? pazarHtml(sonPz, '') : '<div class="bos">Bu maç için başka pazar yok</div>') + '</div></div>';
+  $('detayekran').scrollTop = 0;
+}
+
+async function detayGoster(id) {
+  if (detayNo === id && !$('detayekran').hidden) return;
+  detayNo = id;
+  $('detayekran').hidden = false;
+  document.body.style.overflow = 'hidden';
+  $('detaybaslik').textContent = 'Maç #' + id;
+  $('detaygovde').innerHTML = '<div class="bos">Yükleniyor… (sunucu uyuyorsa bir dakika sürebilir)</div>';
+  try {
+    const m = await api('/mac/' + id);
+    if (detayNo !== id) return;
+    detayCiz(m);
+  } catch (e) {
+    if (detayNo !== id) return;
+    if (e && e.kod === 401) { hataGoster(e); return; }
+    $('detaygovde').innerHTML = '<div class="bos">' + (e && e.kod === 404 ? 'Maç bulunamadı.' : 'Hata: ' + esc((e && e.message) || 'bilinmeyen hata')) + '</div>';
+  }
+}
+
+function detayGizle() {
+  detayNo = 0;
+  $('detayekran').hidden = true;
+  document.body.style.overflow = '';
+}
+
+function detayAc(id) {
+  hashGecmis = true;
+  location.hash = 'mac' + id;
+}
+
+function detayKapat() {
+  if (hashGecmis) { hashGecmis = false; history.back(); return; }
+  if (/^#mac\d+$/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
+  detayGizle();
+}
+
+function hashIsle() {
+  const h = /^#mac(\d+)$/.exec(location.hash);
+  if (h && anahtar) detayGoster(Number(h[1])); else detayGizle();
+}
+
 function basla() {
   if (!document.querySelector('#filtreler .fs')) filtreEkle();
   const bugun = gunEkle(0);
@@ -332,6 +428,7 @@ function basla() {
   durumYukle();
   api('/lig-listesi').then(l => { ligler = l; l.forEach(x => { if (x.ad) ligAd.set(String(x.lig_kodu), x.ad); }); ligCiz(); }).catch(e => { if (e && e.kod === 401) hataGoster(e); });
   getir();
+  hashIsle();
 }
 
 $('kaydet').addEventListener('click', async () => {
@@ -356,6 +453,13 @@ $('kaydet').addEventListener('click', async () => {
 });
 $('anahtar').addEventListener('keydown', e => { if (e.key === 'Enter') $('kaydet').click(); });
 $('getir').addEventListener('click', getir);
+$('sira').addEventListener('change', getir);
+$('detaygeri').addEventListener('click', detayKapat);
+$('detaygovde').addEventListener('input', e => {
+  if (e.target && e.target.id === 'pazarara') $('pazarlar').innerHTML = pazarHtml(sonPz, e.target.value);
+});
+window.addEventListener('hashchange', hashIsle);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('detayekran').hidden) detayKapat(); });
 $('yenile').addEventListener('click', () => { durumYukle(); getir(); });
 $('cikis').addEventListener('click', () => { if (confirm('Çıkış yapılsın mı? Anahtar bu cihazdan silinir.')) cikis(''); });
 $('ligara').addEventListener('input', ligCiz);
@@ -378,19 +482,21 @@ $('liglist').addEventListener('change', e => {
 $('hizli').addEventListener('click', e => {
   const g = e.target && e.target.dataset ? e.target.dataset.gun : undefined;
   if (g === undefined) return;
-  if (g === 'a') { $('bas').value = '2019-08-01'; $('bit').value = gunEkle(0); }
+  if (g === 'a') { $('bas').value = '2019-08-01'; $('bit').value = gunEkle(0); $('sira').value = 'yeni'; }
   else if (g === 'w') { $('bas').value = gunEkle(-6); $('bit').value = gunEkle(0); }
   else { const d = gunEkle(Number(g)); $('bas').value = d; $('bit').value = d; }
   getir();
 });
 $('liste').addEventListener('click', e => {
+  const ac = e.target && e.target.closest ? e.target.closest('[data-ac]') : null;
+  if (ac) { detayAc(Number(ac.dataset.ac)); return; }
   const el = e.target && e.target.closest ? e.target.closest('.mac') : null;
   if (!el) return;
   const d = el.querySelector('.detay');
   if (!d) return;
   if (d.hidden && !d.dataset.dolu) {
     const m = maclar.get(Number(el.dataset.id));
-    if (m) { d.innerHTML = detayHtml(m); d.dataset.dolu = '1'; }
+    if (m) { d.innerHTML = detayHtml(m) + '<button type="button" class="ikincil" data-ac="' + esc(m.id) + '">Tüm pazarlar ve detay ›</button>'; d.dataset.dolu = '1'; }
   }
   d.hidden = !d.hidden;
 });
