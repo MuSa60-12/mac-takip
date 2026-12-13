@@ -1,4 +1,5 @@
-"""mac-takip API v0.2: Neon'daki mac ve oranlari sunar."""
+"""mac-takip API v0.3: Neon'daki mac ve oranlari sunar."""
+import json
 import os
 import secrets
 from datetime import date, datetime, timedelta, timezone
@@ -24,7 +25,7 @@ ODDS = [
 ]
 TABLO = {"acilis": "a", "kapanis": "k", "arsiv": "r"}
 
-app = FastAPI(title="mac-takip api", version="0.2.0")
+app = FastAPI(title="mac-takip api", version="0.3.0")
 origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -173,6 +174,7 @@ def maclar(
     oran_asama: str = Query("acilis", pattern="^(acilis|kapanis|arsiv)$"),
     oran_min: Optional[float] = None,
     oran_max: Optional[float] = None,
+    sira: str = Query("eski", pattern="^(eski|yeni)$"),
     limit: int = Query(200, ge=1, le=1000),
 ):
     bas = bas or datetime.now(TR).date()
@@ -213,19 +215,87 @@ def maclar(
         if hi is not None:
             kosul.append(f"{tablo}.{alan} <= %s")
             par.append(hi)
-    sql = SECIM + " where " + " and ".join(kosul) + " order by m.tarih, m.id limit %s"
+    # sira=eski: eskiden yeniye (varsayilan), sira=yeni: yeniden eskiye (limit en yeni maclari tutar)
+    yon = "desc" if sira == "yeni" else "asc"
+    sql = (SECIM + " where " + " and ".join(kosul)
+           + f" order by m.tarih {yon}, m.id {yon} limit %s")
     par.append(limit)
     with db() as c:
         rows = c.execute(sql, par).fetchall()
     return {"adet": len(rows), "maclar": [ozet(r) for r in rows]}
 
 
+EK = """
+select m.iy_ev, m.iy_dep, m.sezon, l.ad as lig_ad, l.ulke as lig_ulke
+from matches m
+left join leagues l on l.id = m.lig_id
+where m.id = %s
+"""
+
+
+def sov_sira(s):
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def pazar_listesi(c, detay):
+    """match_detail JSON'unu pazar adlari ve sonuc adlariyla acik liste yapar.
+    detay: {"tip": {"cizgi": [oran1, oran2, ...]}} (oran sirasi = sonuc no - 1)."""
+    if isinstance(detay, str):
+        detay = json.loads(detay)
+    if not detay:
+        return []
+    tipler = sorted({int(t) for t in detay if str(t).lstrip("-").isdigit()})
+    if not tipler:
+        return []
+    adlar = {
+        r["type_id"]: r["ad"]
+        for r in c.execute(
+            "select type_id, ad from market_types where type_id = any(%s)", [tipler]
+        )
+    }
+    sonuc_ad = {
+        (r["type_id"], r["outcome_no"]): r["outcome"]
+        for r in c.execute(
+            "select type_id, outcome_no, outcome from market_outcomes "
+            "where type_id = any(%s)", [tipler]
+        )
+    }
+    out = []
+    for t in tipler:
+        ham = detay.get(str(t)) or {}
+        satirlar = []
+        for sov, oranlar in sorted(ham.items(), key=lambda x: sov_sira(x[0])):
+            sonuclar = [
+                {"no": i, "ad": sonuc_ad.get((t, i)), "oran": o}
+                for i, o in enumerate(oranlar, 1)
+                if o is not None
+            ]
+            if sonuclar:
+                satirlar.append({"sov": sov, "sonuclar": sonuclar})
+        if satirlar:
+            out.append({"tip": t, "ad": adlar.get(t) or f"Pazar {t}", "satirlar": satirlar})
+    return out
+
+
 @app.get("/mac/{mac_id}", dependencies=[Depends(yetki)])
 def mac(mac_id: int):
     with db() as c:
         r = c.execute(SECIM + " where m.id = %s", [mac_id]).fetchone()
-    if not r:
-        raise HTTPException(404, "mac bulunamadi")
+        if not r:
+            raise HTTPException(404, "mac bulunamadi")
+        ek = c.execute(EK, [mac_id]).fetchone() or {}
+        d = c.execute("select detay from match_detail where mac_id = %s", [mac_id]).fetchone()
+        pazarlar = pazar_listesi(c, d["detay"] if d else None)
     o = ozet(r)
     o["fark"] = fark(r["acilis"], r["kapanis"])
+    o["lig_ad"] = ek.get("lig_ad")
+    o["lig_ulke"] = ek.get("lig_ulke")
+    o["sezon"] = ek.get("sezon")
+    iy_ev, iy_dep = ek.get("iy_ev"), ek.get("iy_dep")
+    # yari sonu skoru yalnizca mac bittiyse gosterilir (ana skorla ayni kural)
+    o["iy"] = [iy_ev, iy_dep] if o["skor"] and iy_ev is not None and iy_dep is not None else None
+    o["pazarlar"] = pazarlar
     return o
