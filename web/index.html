@@ -64,11 +64,12 @@ h3.gun{margin:14px 2px 6px;font-size:13px;color:var(--soluk);font-weight:600;let
 .alt{text-align:center;color:var(--soluk);font-size:12px;margin-top:18px}
 .fs{display:flex;gap:6px;margin:8px 0;align-items:center}.fs>*{min-width:0}.fs select{flex:2.4}.fs input{flex:1}.fs button{background:#0b1424;border:1px solid var(--kenar);border-radius:8px;min-width:36px;height:40px;cursor:pointer;color:var(--soluk)}
 .ligad{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-#detayekran{position:fixed;inset:0;z-index:20;background:var(--bg);overflow:auto}
+#detayekran,#panelekran{position:fixed;inset:0;z-index:20;background:var(--bg);overflow:auto}
 .dust{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top)) 14px 10px;background:rgba(11,18,32,.97);border-bottom:1px solid var(--kenar)}
 .dust b{font-size:16px;min-width:0}
 .geri{background:var(--kart);border:1px solid var(--kenar);border-radius:8px;height:36px;padding:0 12px;cursor:pointer;white-space:nowrap}
-#detaygovde{padding-bottom:calc(40px + env(safe-area-inset-bottom))}
+#detaygovde,#panelgovde{padding-bottom:calc(40px + env(safe-area-inset-bottom))}
+.analiz{font-size:14px;line-height:1.55;margin-top:8px}
 .pz{border-top:1px solid var(--kenar);padding:8px 0}
 .pz-ad{font-weight:600;margin-bottom:6px}
 .pz-sat{margin-bottom:6px}
@@ -92,6 +93,7 @@ h3.gun{margin:14px 2px 6px;font-size:13px;color:var(--soluk);font-weight:600;let
     </div>
     <div class="ust-btn">
       <button id="kur" title="Uygulamayı yükle" hidden>⬇</button>
+      <button id="panelac" title="Bülten çekme paneli">📡</button>
       <button id="yenile" title="Yenile">⟳</button>
       <button id="cikis" title="Çıkış">⎋</button>
     </div>
@@ -121,7 +123,7 @@ h3.gun{margin:14px 2px 6px;font-size:13px;color:var(--soluk);font-weight:600;let
       </details>
       <details>
         <summary>Oran filtresi <span id="filtresayi">(yok)</span></summary>
-        <label style="margin-top:8px">Aşama<select id="oranasama"><option value="arsiv">Arşiv</option><option value="acilis">Açılış</option><option value="kapanis">Kapanış</option></select></label>
+        <label style="margin-top:8px">Aşama<select id="oranasama"><option value="kapanis">Kapanış (arşiv dahil)</option><option value="acilis">Açılış</option></select></label>
         <div id="filtreler"></div>
         <button id="filtreekle" class="ikincil" type="button">+ Filtre ekle</button>
         <div class="soluk kucuk" style="margin-top:8px">Her satır bir pazar (en az / en çok). Tam değer için en az'a yaz, = tuşuna bas. Satırların hepsi birlikte uygulanır. Seçilen aşamada oranı olmayan maçlar görünmez.</div>
@@ -131,7 +133,7 @@ h3.gun{margin:14px 2px 6px;font-size:13px;color:var(--soluk);font-weight:600;let
 
     <div id="bilgi" class="soluk kucuk"></div>
     <main id="liste"></main>
-    <div class="alt">Maç Takip v0.3 · ▼ oran düştü · ▲ oran yükseldi</div>
+    <div class="alt">Maç Takip v0.4 · ▼ oran düştü · ▲ oran yükseldi</div>
   </div>
 </div>
 
@@ -141,6 +143,14 @@ h3.gun{margin:14px 2px 6px;font-size:13px;color:var(--soluk);font-weight:600;let
     <b id="detaybaslik" class="ligad">…</b>
   </header>
   <div class="sar" id="detaygovde"></div>
+</section>
+
+<section id="panelekran" hidden>
+  <header class="dust">
+    <button id="panelgeri" class="geri" type="button">‹ Liste</button>
+    <b>Bülten çekme</b>
+  </header>
+  <div class="sar" id="panelgovde"></div>
 </section>
 
 <script>
@@ -203,18 +213,25 @@ function cikis(mesaj) {
   try { localStorage.removeItem(KEY); } catch (e) { /* yok say */ }
   anahtar = '';
   detayGizle();
+  panelGizle();
   goster('giris');
   $('giris-mesaj').textContent = mesaj || '';
 }
 
-async function api(yol, parametreler) {
+async function api(yol, parametreler, yontem) {
   const url = new URL(API + yol);
   if (parametreler) for (const [k, v] of parametreler) url.searchParams.append(k, v);
   const kontrol = new AbortController();
   const zaman = setTimeout(() => kontrol.abort(), 90000);
   try {
-    const r = await fetch(url.toString(), { headers: { 'X-Api-Key': anahtar }, signal: kontrol.signal });
-    if (!r.ok) { const e = new Error('HTTP ' + r.status); e.kod = r.status; throw e; }
+    const r = await fetch(url.toString(), { method: yontem || 'GET', headers: { 'X-Api-Key': anahtar }, signal: kontrol.signal });
+    if (!r.ok) {
+      let ayrinti = '';
+      try { const j = await r.json(); if (j && typeof j.detail === 'string') ayrinti = j.detail; } catch (x) { /* govde yok */ }
+      const e = new Error('HTTP ' + r.status + (ayrinti ? ': ' + ayrinti : ''));
+      e.kod = r.status;
+      throw e;
+    }
     return await r.json();
   } finally {
     clearTimeout(zaman);
@@ -227,7 +244,7 @@ function hataGoster(e) {
   $('bilgi').textContent = 'Hata: ' + msg;
 }
 
-function hucre(z, et, a, k) {
+function hucre(z, et, a, k, tek) {
   const x = a[z], y = k[z];
   let sn = '';
   if (x != null && y != null) {
@@ -235,24 +252,25 @@ function hucre(z, et, a, k) {
     if (d < -0.004) sn = ' dus'; else if (d > 0.004) sn = ' art';
   }
   const isaret = sn === ' dus' ? ' ▼' : sn === ' art' ? ' ▲' : '';
-  return '<div class="oran"><span class="et">' + esc(et) + '</span><span class="ac">' + f2(x) + '</span><span class="kp' + sn + '">' + f2(y) + isaret + '</span></div>';
+  return '<div class="oran"><span class="et">' + esc(et) + '</span><span class="ac">' + f2(x) + '</span>' +
+    (tek ? '' : '<span class="kp' + sn + '">' + f2(y) + isaret + '</span>') + '</div>';
 }
 
 function kart(m) {
-  const a = m.acilis || m.arsiv || {}, k = m.kapanis || {};
-  const arsivMi = !m.acilis && !!m.arsiv;
+  const tek = !m.acilis;  // yalnızca kapanış oranı var (arşiv oranları kapanış sayılır)
+  const a = m.acilis || m.kapanis || {}, k = m.kapanis || {};
   const skor = m.skor ? '<span class="skor">' + esc(m.skor[0]) + '-' + esc(m.skor[1]) + '</span>' : '';
-  const rozet = (arsivMi ? '<span class="rozet">arşiv</span>' : '') + (k.ms1 != null ? '<span class="rozet">kapanış var</span>' : '');
+  const rozet = m.kapanis ? '<span class="rozet">' + (tek ? 'kapanış' : 'açılış → kapanış') + '</span>' : '';
   return '<article class="mac" data-id="' + esc(m.id) + '">' +
     '<div class="ust-satir"><span class="saat">' + esc(String(m.tarih).slice(11, 16)) + '</span><span class="ligad">' + esc(ligAd.get(String(m.lig_kodu)) || ('lig ' + m.lig_kodu)) + '</span>' + rozet + skor + '</div>' +
     '<div class="takim">' + esc(m.ev) + ' <span class="tire">–</span> ' + esc(m.dep) + '</div>' +
-    '<div class="oranlar">' + OZET.map(([z, et]) => hucre(z, et, a, k)).join('') + '</div>' +
+    '<div class="oranlar">' + OZET.map(([z, et]) => hucre(z, et, a, k, tek)).join('') + '</div>' +
     '<div class="detay" hidden></div></article>';
 }
 
 function detayHtml(m) {
-  const a = m.acilis || {}, k = m.kapanis || {}, r = m.arsiv || null;
-  const satirlar = POZ.filter(([z]) => a[z] != null || k[z] != null || (r && r[z] != null)).map(([z, et]) => {
+  const a = m.acilis || {}, k = m.kapanis || {};
+  const satirlar = POZ.filter(([z]) => a[z] != null || k[z] != null).map(([z, et]) => {
     const x = a[z], y = k[z];
     let fark = '', sn = '';
     if (x != null && y != null) {
@@ -260,11 +278,11 @@ function detayHtml(m) {
       fark = (d > 0 ? '+' : '') + f2(d);
       sn = d < -0.004 ? 'dus' : d > 0.004 ? 'art' : '';
     }
-    return '<tr><td>' + esc(et) + '</td><td>' + f2(x) + '</td><td>' + f2(y) + '</td>' + (r ? '<td>' + f2(r[z]) + '</td>' : '') + '<td class="' + sn + '">' + (fark || '–') + '</td></tr>';
+    return '<tr><td>' + esc(et) + '</td><td>' + f2(x) + '</td><td>' + f2(y) + '</td><td class="' + sn + '">' + (fark || '–') + '</td></tr>';
   }).join('');
-  const not = [a.alinma ? 'Açılış alındı: ' + saatTR(a.alinma) : '', k.alinma ? 'Kapanış alındı: ' + saatTR(k.alinma) : '', r && r.alinma ? 'Arşiv alındı: ' + saatTR(r.alinma) : ''].filter(Boolean).join(' · ');
-  return '<table class="tab"><thead><tr><th>Pazar</th><th>Açılış</th><th>Kapanış</th>' + (r ? '<th>Arşiv</th>' : '') + '<th>Fark</th></tr></thead><tbody>' +
-    (satirlar || '<tr><td colspan="5">Oran yok</td></tr>') + '</tbody></table>' +
+  const not = [a.alinma ? 'Açılış alındı: ' + saatTR(a.alinma) : '', k.alinma ? 'Kapanış alındı: ' + saatTR(k.alinma) : ''].filter(Boolean).join(' · ');
+  return '<table class="tab"><thead><tr><th>Pazar</th><th>Açılış</th><th>Kapanış</th><th>Fark</th></tr></thead><tbody>' +
+    (satirlar || '<tr><td colspan="4">Oran yok</td></tr>') + '</tbody></table>' +
     '<div class="soluk kucuk" style="margin-top:6px">' + esc(not) + (not ? ' · ' : '') + 'Maç #' + esc(m.id) + '</div>';
 }
 
@@ -310,7 +328,7 @@ async function getir() {
 async function durumYukle() {
   try {
     const d = await api('/durum');
-    $('durum').textContent = d.maclar + ' maç · ' + d.arsiv + ' arşiv · ' + d.acilis + ' açılış · ' + d.kapanis + ' kapanış';
+    $('durum').textContent = d.maclar + ' maç · ' + d.acilis + ' açılış · ' + (Number(d.kapanis) + Number(d.arsiv)) + ' kapanış';
   } catch (e) {
     if (e && e.kod === 401) hataGoster(e); else $('durum').textContent = 'durum alınamadı';
   }
@@ -374,6 +392,8 @@ function detayCiz(m) {
     '<div class="takim" style="font-size:17px">' + esc(m.ev) + ' <span class="tire">–</span> ' + esc(m.dep) + '</div>' +
     '<div class="ust-satir"><span class="saat">' + esc(tamTarih(m.tarih)) + '</span>' + (skor ? '<span class="skor">' + esc(skor) + '</span>' : '') + '</div></div>' +
     '<div class="kart"><b>Ana pazarlar</b>' + detayHtml(m) + '</div>' +
+    '<div class="kart"><b>Yapay zeka analizi</b><div class="soluk kucuk">Arşivdeki benzer maçlara ve oran hareketine dayanan istatistiksel özet.</div>' +
+    '<div id="analizkutu" style="margin-top:8px"><button id="analizbtn" class="btn" type="button">Analiz et</button></div></div>' +
     '<div class="kart"><b>Diğer pazarlar</b> <span class="soluk kucuk">(' + sonPz.length + ')</span>' +
     (sonPz.length ? '<input id="pazarara" placeholder="Pazar ara" autocomplete="off" style="margin:8px 0">' : '') +
     '<div id="pazarlar">' + (sonPz.length ? pazarHtml(sonPz, '') : '<div class="bos">Bu maç için başka pazar yok</div>') + '</div></div>';
@@ -411,13 +431,119 @@ function detayAc(id) {
 
 function detayKapat() {
   if (hashGecmis) { hashGecmis = false; history.back(); return; }
-  if (/^#mac\d+$/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
+  if (/^#(mac\d+|panel)$/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
   detayGizle();
+  panelGizle();
 }
 
 function hashIsle() {
   const h = /^#mac(\d+)$/.exec(location.hash);
-  if (h && anahtar) detayGoster(Number(h[1])); else detayGizle();
+  if (h && anahtar) { panelGizle(); detayGoster(Number(h[1])); }
+  else if (location.hash === '#panel' && anahtar) { detayGizle(); panelGoster(); }
+  else { detayGizle(); panelGizle(); }
+}
+
+const analizHtml = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
+
+async function analizYap(id, yenile) {
+  const kutu = $('analizkutu');
+  if (!kutu) return;
+  kutu.innerHTML = '<div class="soluk kucuk">Analiz hazırlanıyor… (30 saniyeye kadar sürebilir)</div>';
+  try {
+    const r = await api('/mac/' + id + '/analiz', yenile ? [['yenile', 'true']] : null);
+    if (detayNo !== id) return;
+    kutu.innerHTML = '<div class="analiz">' + analizHtml(r.metin) + '</div>' +
+      '<div class="soluk kucuk" style="margin-top:8px">' + esc(r.model || '') + (r.onbellek ? ' · önbellekten' : '') + ' · Kesin tahmin değildir.</div>' +
+      '<button id="analizyenile" class="ikincil" type="button">Yeniden çalıştır</button>';
+  } catch (e) {
+    if (detayNo !== id) return;
+    if (e && e.kod === 401) { hataGoster(e); return; }
+    kutu.innerHTML = '<div class="hata">' + esc((e && e.name === 'AbortError') ? 'Sunucu yanıt vermedi' : ((e && e.message) || 'bilinmeyen hata')) + '</div>' +
+      '<button id="analizbtn" class="ikincil" type="button">Tekrar dene</button>';
+  }
+}
+
+const MODAD = { acilis: 'Açılış', kapanis: 'Kapanış', sonuc: 'Sonuç' };
+const OLAYAD = { workflow_dispatch: 'elle', schedule: 'zamanlı' };
+let panelMesgul = false;
+let cekimMesaj = '';
+
+function panelAc() {
+  hashGecmis = true;
+  location.hash = 'panel';
+}
+
+function panelGoster() {
+  $('panelekran').hidden = false;
+  document.body.style.overflow = 'hidden';
+  panelYukle();
+}
+
+function panelGizle() {
+  $('panelekran').hidden = true;
+  if ($('detayekran').hidden) document.body.style.overflow = '';
+}
+
+function calismaDurum(x) {
+  if (x.durum === 'completed') return x.sonuc === 'success' ? '✓ başarılı' : '✕ ' + (x.sonuc || 'hata');
+  return '⏳ ' + (x.durum === 'queued' ? 'sırada' : 'çalışıyor');
+}
+
+function panelCiz(d, c, hata) {
+  const wf = c ? c.workflow : null;
+  const wfYaz = wf === 'active' ? 'Etkin' : wf ? 'Devre dışı (' + wf + ')' : 'bilinmiyor';
+  const uyari = [];
+  if (wf && wf !== 'active') uyari.push('GitHub iş akışı kapalı. Çekim için GitHub > Actions > cekim > Enable workflow.');
+  if (c && !c.tetikleme_hazir) uyari.push('Render\'da GH_TOKEN tanımlı değil, düğmeler çalışmaz.');
+  if (c && c.hata) uyari.push(c.hata);
+  if (hata) uyari.push('Hata: ' + hata);
+  const calismalar = c && c.calismalar && c.calismalar.length ? c.calismalar.map(x =>
+    '<tr><td>' + esc(tamTarih(x.baslangic)) + '</td><td>' + esc(OLAYAD[x.olay] || x.olay || '') + '</td><td>' + esc(calismaDurum(x)) + '</td></tr>').join('') : '';
+  $('panelgovde').innerHTML =
+    '<div class="kart"><b>Bülten çekme</b> <span class="soluk kucuk">İş akışı: ' + esc(wfYaz) + '</span>' +
+    '<div class="hizli" style="margin-top:10px">' + Object.keys(MODAD).map(m => '<button type="button" data-mod="' + m + '">' + MODAD[m] + ' çek</button>').join('') + '</div>' +
+    '<div class="soluk kucuk">Açılış: yeni maçların ilk oranlarını kaydeder. Kapanış: başlamasına az kalan maçların oranlarını kaydeder. Sonuç: biten maçların skorlarını günceller.</div>' +
+    '<div id="cekimmesaj" class="kucuk" style="margin-top:8px">' + esc(cekimMesaj) + '</div>' +
+    (uyari.length ? '<div class="hata kucuk">' + uyari.map(esc).join('<br>') + '</div>' : '') + '</div>' +
+    '<div class="kart"><b>Veritabanı</b>' + (d ?
+      '<div class="kucuk" style="margin-top:6px">' + esc(d.maclar) + ' maç · ' + esc(d.acilis) + ' açılış · ' + esc(Number(d.kapanis) + Number(d.arsiv)) + ' kapanış</div>' +
+      '<div class="soluk kucuk">Son açılış: ' + esc(tamTarih(d.son_acilis)) + '</div>' +
+      '<div class="soluk kucuk">Son kapanış: ' + esc(tamTarih(d.son_kapanis)) + '</div>' +
+      '<div class="soluk kucuk">Son güncelleme: ' + esc(tamTarih(d.son_guncelleme)) + '</div>' : '<div class="soluk kucuk">Durum alınamadı</div>') + '</div>' +
+    '<div class="kart"><b>Son çalışmalar</b>' + (calismalar ?
+      '<table class="tab" style="margin-top:6px"><thead><tr><th>Başlangıç</th><th>Tür</th><th>Durum</th></tr></thead><tbody>' + calismalar + '</tbody></table>' :
+      '<div class="soluk kucuk" style="margin-top:6px">Çalışma kaydı yok</div>') + '</div>' +
+    '<button id="panelyenile" class="btn" type="button">Yenile</button>';
+}
+
+async function panelYukle() {
+  const g = $('panelgovde');
+  g.innerHTML = '<div class="bos">Yükleniyor… (sunucu uyuyorsa bir dakika sürebilir)</div>';
+  let d = null, c = null, hata = '';
+  try { d = await api('/durum'); } catch (e) { if (e && e.kod === 401) { hataGoster(e); return; } hata = (e && e.message) || 'hata'; }
+  try { c = await api('/cekim/durum'); } catch (e) { if (e && e.kod === 401) { hataGoster(e); return; } hata = (e && e.message) || 'hata'; }
+  if ($('panelekran').hidden) return;
+  panelCiz(d, c, hata);
+}
+
+async function cekimBaslat(mod) {
+  if (panelMesgul) return;
+  if (!confirm(MODAD[mod] + ' çekimi başlatılsın mı?')) return;
+  panelMesgul = true;
+  const k = $('cekimmesaj');
+  if (k) k.textContent = 'Tetikleniyor…';
+  try {
+    await api('/cekim/' + mod, null, 'POST');
+    cekimMesaj = MODAD[mod] + ' çekimi tetiklendi. Birkaç saniye içinde GitHub\'da başlar, 1-2 dakika sonra Yenile\'ye bas.';
+    setTimeout(() => { if (!$('panelekran').hidden) panelYukle(); }, 10000);
+  } catch (e) {
+    if (e && e.kod === 401) { hataGoster(e); }
+    else cekimMesaj = 'Hata: ' + ((e && e.message) || 'bilinmeyen hata');
+  } finally {
+    panelMesgul = false;
+  }
+  const k2 = $('cekimmesaj');
+  if (k2) k2.textContent = cekimMesaj;
 }
 
 function basla() {
@@ -455,11 +581,25 @@ $('anahtar').addEventListener('keydown', e => { if (e.key === 'Enter') $('kaydet
 $('getir').addEventListener('click', getir);
 $('sira').addEventListener('change', getir);
 $('detaygeri').addEventListener('click', detayKapat);
+$('panelgeri').addEventListener('click', detayKapat);
+$('panelac').addEventListener('click', panelAc);
+$('panelgovde').addEventListener('click', e => {
+  const b = e.target && e.target.closest ? e.target.closest('button') : null;
+  if (!b) return;
+  if (b.dataset.mod) cekimBaslat(b.dataset.mod);
+  else if (b.id === 'panelyenile') panelYukle();
+});
+$('detaygovde').addEventListener('click', e => {
+  const b = e.target && e.target.closest ? e.target.closest('button') : null;
+  if (!b) return;
+  if (b.id === 'analizbtn') analizYap(detayNo, false);
+  else if (b.id === 'analizyenile') analizYap(detayNo, true);
+});
 $('detaygovde').addEventListener('input', e => {
   if (e.target && e.target.id === 'pazarara') $('pazarlar').innerHTML = pazarHtml(sonPz, e.target.value);
 });
 window.addEventListener('hashchange', hashIsle);
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('detayekran').hidden) detayKapat(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && (!$('detayekran').hidden || !$('panelekran').hidden)) detayKapat(); });
 $('yenile').addEventListener('click', () => { durumYukle(); getir(); });
 $('cikis').addEventListener('click', () => { if (confirm('Çıkış yapılsın mı? Anahtar bu cihazdan silinir.')) cikis(''); });
 $('ligara').addEventListener('input', ligCiz);
