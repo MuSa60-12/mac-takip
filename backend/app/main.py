@@ -1,9 +1,10 @@
-"""mac-takip API v0.4: Neon'daki mac ve oranlari sunar, Storm analiz motoru ve bulten cekme tetigi."""
+"""mac-takip API v0.5: Neon'daki mac ve oranlari sunar, Storm (ucretsiz) ve Gemini analiz motorlari, bulten cekme tetigi."""
 import json
 import os
 import secrets
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
@@ -36,7 +37,8 @@ def kolon(asama, alan):
         return f"a.{alan}"
     return f"(case when r.mac_id is not null then r.{alan} else k.{alan} end)"
 
-app = FastAPI(title="mac-takip api", version="0.4.0")
+
+app = FastAPI(title="mac-takip api", version="0.5.0")
 origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -310,16 +312,34 @@ def mac(mac_id: int):
     return o
 
 
-# ---------------------------------------------------------------- Storm analiz motoru
-# Storm: arsivdeki benzer maclara, lig tabanina ve oran hareketine dayanan, ucretsiz ve
-# dis servis kullanmayan kendi istatistik motorumuz (dil modeli degildir, kural tabanlidir).
-STORM_SURUM = "Storm v1"
+# ---------------------------------------------------------------- yapay zeka analizi
+def _int_env(ad, varsayilan):
+    try:
+        return int(os.environ.get(ad, "") or varsayilan)
+    except ValueError:
+        return varsayilan
+
+
+ANALIZ_MODEL = os.environ.get("ANALIZ_MODEL", "") or "gemini-3.5-flash-lite"
+ANALIZ_LIMIT = _int_env("ANALIZ_GUNLUK_LIMIT", 60)  # gunde en fazla bu kadar yeni analiz
 ANALIZ_ONBELLEK = OrderedDict()
+ANALIZ_SAYAC = {"gun": None, "adet": 0}
 ANA_PAZAR = [
     "ms1", "msx", "ms2", "cs1x", "cs12", "csx2",
     "au15_alt", "au15_ust", "au25_alt", "au25_ust", "au35_alt", "au35_ust",
     "kg_var", "kg_yok", "iy1", "iyx", "iy2",
 ]
+STORM_SURUM = "Storm v1"
+ANALIZ_SISTEM = (
+    "Sen futbol oranlarını istatistiksel olarak yorumlayan bir analistsin. "
+    "Yalnızca sana verilen sayılara dayan, sayı uydurma, verilmeyen bilgiyi (sakatlık, form, hava) bilmiyormuş gibi davran. "
+    "Kesin sonuç tahmini verme, olasılık ve belirsizlik dili kullan, bahis tavsiyesi verme. "
+    "Türkçe yaz, toplam en fazla 180 kelime, şu başlıklarla (kalın yazarak): "
+    "**Özet**, **Oran hareketi**, **Geçmiş benzer maçlar**, **Dikkat**. "
+    "guncel_oran_asamasi 'acilis' ise kapanış oranı henüz yoktur: oran hareketi bölümünde 'henüz kapanış oranı yok' de, hareket yorumlama. "
+    "Benzer maç sayısı 30'un altındaysa güvenin düşük olduğunu söyle. "
+    "Piyasanın ima ettiği olasılıkları ve benzer maçların gerçekleşme yüzdelerini karşılaştır, fark varsa belirt."
+)
 SONUC_SAYIM = """
 count(*) as n,
 count(*) filter (where m.skor_ev > m.skor_dep) as ev,
@@ -413,6 +433,54 @@ def hata_mesaji(e):
     except Exception:
         m = ""
     return str(m)[:150]
+
+
+def gemini_metin(baglam):
+    anahtar = os.environ.get("GEMINI_API_KEY", "")
+    if not anahtar:
+        raise HTTPException(503, "GEMINI_API_KEY tanimli degil (Render ortam degiskeni)")
+    model_adi = ANALIZ_MODEL.removeprefix("models/")
+    govde = json.dumps({
+        "system_instruction": {
+            "parts": [{"text": ANALIZ_SISTEM}],
+        },
+        "contents": [{
+            "role": "user",
+            "parts": [{
+                "text": "Mac verisi (JSON):\n" + json.dumps(baglam, ensure_ascii=False)
+                        + "\n\nBu veriye dayanarak analizi yaz.",
+            }],
+        }],
+        "generationConfig": {
+            "maxOutputTokens": 900,
+        },
+    }).encode("utf-8")
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{urllib.parse.quote(model_adi, safe='')}:generateContent"
+    )
+    istek = urllib.request.Request(
+        url,
+        data=govde,
+        headers={
+            "x-goog-api-key": anahtar,
+            "content-type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(istek, timeout=60) as yanit:
+            veri = json.loads(yanit.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raise HTTPException(502, f"yapay zeka hatasi {e.code}: {hata_mesaji(e)}")
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise HTTPException(504, "yapay zeka servisine ulasilamadi")
+    adaylar = veri.get("candidates") or []
+    parcalar = (((adaylar[0] if adaylar else {}).get("content") or {}).get("parts")) or []
+    metin = "".join(p.get("text", "") for p in parcalar if isinstance(p.get("text"), str)).strip()
+    if not metin:
+        raise HTTPException(502, "yapay zeka bos yanit verdi")
+    return metin
 
 
 def tr_sayi(v, n=1):
@@ -550,8 +618,14 @@ def oran_ozeti(d):
 
 
 @app.get("/mac/{mac_id}/analiz", dependencies=[Depends(yetki)])
-def analiz(mac_id: int, yenile: bool = False):
-    """Storm: maci arsiv istatistikleri ve oran hareketiyle yorumlar (ucretsiz, dis servis yok)."""
+def analiz(
+    mac_id: int,
+    yenile: bool = False,
+    motor: str = Query("gemini", pattern="^(gemini|storm)$"),
+):
+    """Maci arsiv istatistikleriyle yorumlar. motor=storm: ucretsiz kendi motorumuz,
+    motor=gemini: Gemini yapay zeka yorumu (kota sinirli)."""
+    model_adi = STORM_SURUM if motor == "storm" else ANALIZ_MODEL
     with db() as c:
         r = c.execute(SECIM + " where m.id = %s", [mac_id]).fetchone()
         if not r:
@@ -561,9 +635,10 @@ def analiz(mac_id: int, yenile: bool = False):
             raise HTTPException(422, "bu mac icin MS oranlari yok, analiz yapilamaz")
         anahtar = (
             mac_id,
+            motor,
             str((r["acilis"] or {}).get("alinma")),
             str((r["kapanis"] or {}).get("alinma")),
-            STORM_SURUM,
+            model_adi,
         )
         if not yenile and anahtar in ANALIZ_ONBELLEK:
             ANALIZ_ONBELLEK.move_to_end(anahtar)
@@ -572,6 +647,7 @@ def analiz(mac_id: int, yenile: bool = False):
         benzer = benzer_istatistik(c, mac_id, guncel)
         taban = lig_tabani(c, r["lig_kodu"], mac_id)
 
+    kapanis_var = bool(r["kapanis"])
     hareket = {
         z: v for z, v in (fark(r["acilis"], r["kapanis"]) or {}).items()
         if z in ANA_PAZAR and v
@@ -584,15 +660,28 @@ def analiz(mac_id: int, yenile: bool = False):
             "ev": r["ev_ad"],
             "deplasman": r["dep_ad"],
         },
-        "acilis_oranlari": oran_ozeti(r["acilis"]) or None,
+        "acilis_oranlari": (oran_ozeti(r["acilis"]) or None) if kapanis_var else None,
         "guncel_oranlar": oran_ozeti(guncel),
-        "guncel_oran_asamasi": "kapanis" if r["kapanis"] else "acilis",
+        "guncel_oran_asamasi": "kapanis" if kapanis_var else "acilis",
         "oran_hareketi_kapanis_eksi_acilis": hareket or None,
         "ima_edilen_olasilik_yuzde": olasilik(guncel["ms1"], guncel["msx"], guncel["ms2"]),
         "benzer_maclar_arsiv": benzer,
         "lig_tabani_arsiv": taban,
     }
-    sonuc = {"metin": storm_metin(baglam), "model": STORM_SURUM, "onbellek": False}
+    if not kapanis_var:
+        baglam["not"] = "Kapanış oranı henüz yok; eldeki oranlar açılış oranlarıdır, oran hareketi hesaplanamaz."
+
+    if motor == "storm":
+        metin = storm_metin(baglam)
+    else:
+        bugun = datetime.now(TR).date().isoformat()
+        if ANALIZ_SAYAC["gun"] != bugun:
+            ANALIZ_SAYAC["gun"], ANALIZ_SAYAC["adet"] = bugun, 0
+        if ANALIZ_SAYAC["adet"] >= ANALIZ_LIMIT:
+            raise HTTPException(429, f"günlük Gemini analiz sınırı doldu ({ANALIZ_LIMIT}); Storm'u dene")
+        metin = gemini_metin(baglam)
+        ANALIZ_SAYAC["adet"] += 1
+    sonuc = {"metin": metin, "model": model_adi, "motor": motor, "onbellek": False}
     ANALIZ_ONBELLEK[anahtar] = sonuc
     while len(ANALIZ_ONBELLEK) > 300:
         ANALIZ_ONBELLEK.popitem(last=False)
