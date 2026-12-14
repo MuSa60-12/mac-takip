@@ -133,7 +133,7 @@ h3.gun{margin:14px 2px 6px;font-size:13px;color:var(--soluk);font-weight:600;let
 
     <div id="bilgi" class="soluk kucuk"></div>
     <main id="liste"></main>
-    <div class="alt">Maç Takip v0.4 · ▼ oran düştü · ▲ oran yükseldi</div>
+    <div class="alt">Maç Takip v0.5 · ▼ oran düştü · ▲ oran yükseldi</div>
   </div>
 </div>
 
@@ -386,14 +386,15 @@ function detayCiz(m) {
   const ust = [m.lig_ad || ('lig ' + m.lig_kodu), m.lig_ulke, m.sezon].filter(Boolean).join(' · ');
   const skor = m.skor ? m.skor[0] + '-' + m.skor[1] + (m.iy ? ' (İY ' + m.iy[0] + '-' + m.iy[1] + ')' : '') : '';
   sonPz = m.pazarlar || [];
+  sonMotor = '';
   $('detaybaslik').textContent = (m.ev || '') + ' – ' + (m.dep || '');
   $('detaygovde').innerHTML =
     '<div class="kart"><div class="soluk kucuk">' + esc(ust) + '</div>' +
     '<div class="takim" style="font-size:17px">' + esc(m.ev) + ' <span class="tire">–</span> ' + esc(m.dep) + '</div>' +
     '<div class="ust-satir"><span class="saat">' + esc(tamTarih(m.tarih)) + '</span>' + (skor ? '<span class="skor">' + esc(skor) + '</span>' : '') + '</div></div>' +
     '<div class="kart"><b>Ana pazarlar</b>' + detayHtml(m) + '</div>' +
-    '<div class="kart"><b>Storm analizi</b><div class="soluk kucuk">Storm: arşivdeki benzer maçlara, lig tabanına ve oran hareketine dayanan istatistik motoru.</div>' +
-    '<div id="analizkutu" style="margin-top:8px"><button id="analizbtn" class="btn" type="button">Storm\'u çalıştır</button></div></div>' +
+    '<div class="kart"><b>Analiz</b><div class="soluk kucuk">Storm: ücretsiz, arşiv istatistiğine dayanan kendi motorumuz. Gemini: yapay zeka yorumu (günlük kota sınırlı).</div>' +
+    '<div id="analizkutu" style="margin-top:8px">' + analizDugmeleri() + '</div></div>' +
     '<div class="kart"><b>Diğer pazarlar</b> <span class="soluk kucuk">(' + sonPz.length + ')</span>' +
     (sonPz.length ? '<input id="pazarara" placeholder="Pazar ara" autocomplete="off" style="margin:8px 0">' : '') +
     '<div id="pazarlar">' + (sonPz.length ? pazarHtml(sonPz, '') : '<div class="bos">Bu maç için başka pazar yok</div>') + '</div></div>';
@@ -445,21 +446,31 @@ function hashIsle() {
 
 const analizHtml = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
 
-async function analizYap(id, yenile) {
+function analizDugmeleri() {
+  return '<div class="hizli"><button type="button" data-motor="storm">Storm (ücretsiz)</button><button type="button" data-motor="gemini">Gemini</button></div>';
+}
+
+let sonMotor = '';
+
+async function analizYap(id, motor) {
   const kutu = $('analizkutu');
   if (!kutu) return;
-  kutu.innerHTML = '<div class="soluk kucuk">Storm çalışıyor… (sunucu uyuyorsa bir dakika sürebilir)</div>';
+  const yenile = motor === sonMotor;  // ayni motora tekrar basılırsa yeniden hesapla
+  kutu.innerHTML = '<div class="soluk kucuk">' + (motor === 'storm' ? 'Storm' : 'Gemini') + ' çalışıyor… (sunucu uyuyorsa bir dakika sürebilir)</div>';
   try {
-    const r = await api('/mac/' + id + '/analiz', yenile ? [['yenile', 'true']] : null);
+    const p = [['motor', motor]];
+    if (yenile) p.push(['yenile', 'true']);
+    const r = await api('/mac/' + id + '/analiz', p);
     if (detayNo !== id) return;
+    sonMotor = motor;
     kutu.innerHTML = '<div class="analiz">' + analizHtml(r.metin) + '</div>' +
       '<div class="soluk kucuk" style="margin-top:8px">' + esc(r.model || '') + (r.onbellek ? ' · önbellekten' : '') + ' · Kesin tahmin değildir.</div>' +
-      '<button id="analizyenile" class="ikincil" type="button">Yeniden çalıştır</button>';
+      '<div style="margin-top:8px">' + analizDugmeleri() + '</div>';
   } catch (e) {
     if (detayNo !== id) return;
     if (e && e.kod === 401) { hataGoster(e); return; }
     kutu.innerHTML = '<div class="hata">' + esc((e && e.name === 'AbortError') ? 'Sunucu yanıt vermedi' : ((e && e.message) || 'bilinmeyen hata')) + '</div>' +
-      '<button id="analizbtn" class="ikincil" type="button">Tekrar dene</button>';
+      '<div style="margin-top:8px">' + analizDugmeleri() + '</div>';
   }
 }
 
@@ -592,8 +603,7 @@ $('panelgovde').addEventListener('click', e => {
 $('detaygovde').addEventListener('click', e => {
   const b = e.target && e.target.closest ? e.target.closest('button') : null;
   if (!b) return;
-  if (b.id === 'analizbtn') analizYap(detayNo, false);
-  else if (b.id === 'analizyenile') analizYap(detayNo, true);
+  if (b.dataset.motor) analizYap(detayNo, b.dataset.motor);
 });
 $('detaygovde').addEventListener('input', e => {
   if (e.target && e.target.id === 'pazarara') $('pazarlar').innerHTML = pazarHtml(sonPz, e.target.value);
