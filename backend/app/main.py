@@ -625,6 +625,3 @@ def cekim_baslat(mod: str):
         raise HTTPException(504, "GitHub'a ulasilamadi")
     SON_TETIK[mod] = simdi
     return {"durum": "tetiklendi", "mod": mod}
-```[cite: 4]
-
-Değişiklikleri depona gönderdikten sonra Render'ın yeni dağıtımı bitirmesini bekleyip `/mac/{mac_id}/analiz` isteğiyle yanıtın geldiğini kontrol edebilirsin.
