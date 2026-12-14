@@ -4,6 +4,7 @@ import os
 import secrets
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
@@ -552,75 +553,4 @@ SON_TETIK = {}
 def gh_istek(yol, yontem="GET", govde=None):
     basliklar = {
         "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "mac-takip-api",
-    }
-    token = os.environ.get("GH_TOKEN", "")
-    if token:
-        basliklar["Authorization"] = "Bearer " + token
-    veri = None
-    if govde is not None:
-        veri = json.dumps(govde).encode("utf-8")
-        basliklar["Content-Type"] = "application/json"
-    istek = urllib.request.Request(
-        "https://api.github.com" + yol, data=veri, headers=basliklar, method=yontem
-    )
-    with urllib.request.urlopen(istek, timeout=20) as yanit:
-        ham = yanit.read()
-        return yanit.status, (json.loads(ham.decode("utf-8")) if ham else None)
-
-
-@app.get("/cekim/durum", dependencies=[Depends(yetki)])
-def cekim_durum():
-    out = {
-        "depo": GH_REPO,
-        "workflow": None,
-        "calismalar": [],
-        "tetikleme_hazir": bool(os.environ.get("GH_TOKEN")),
-        "hata": None,
-    }
-    yol = f"/repos/{GH_REPO}/actions/workflows/{GH_WORKFLOW}"
-    try:
-        _, wf = gh_istek(yol)
-        out["workflow"] = (wf or {}).get("state")
-        _, rn = gh_istek(yol + "/runs?per_page=8")
-        out["calismalar"] = [
-            {
-                "id": x.get("id"),
-                "olay": x.get("event"),
-                "durum": x.get("status"),
-                "sonuc": x.get("conclusion"),
-                "baslangic": x.get("run_started_at") or x.get("created_at"),
-                "link": x.get("html_url"),
-            }
-            for x in (rn or {}).get("workflow_runs", [])
-        ]
-    except urllib.error.HTTPError as e:
-        out["hata"] = f"GitHub {e.code}: {hata_mesaji(e)}"
-    except (urllib.error.URLError, TimeoutError, OSError):
-        out["hata"] = "GitHub'a ulasilamadi"
-    return out
-
-
-@app.post("/cekim/{mod}", dependencies=[Depends(yetki)])
-def cekim_baslat(mod: str):
-    """GitHub'daki cekim iş akışını elle tetikler (acilis, kapanis veya sonuc)."""
-    if mod not in CEKIM_MODLARI:
-        raise HTTPException(400, "mod: acilis, kapanis veya sonuc")
-    if not os.environ.get("GH_TOKEN"):
-        raise HTTPException(503, "GH_TOKEN tanimli degil (Render ortam degiskeni)")
-    simdi = time.time()
-    if simdi - SON_TETIK.get(mod, 0) < 60:
-        raise HTTPException(429, "bu mod az once tetiklendi, 1 dakika bekle")
-    try:
-        gh_istek(
-            f"/repos/{GH_REPO}/actions/workflows/{GH_WORKFLOW}/dispatches",
-            "POST",
-            {"ref": "main", "inputs": {"mod": mod}},
-        )
-    except urllib.error.HTTPError as e:
-        raise HTTPException(502, f"GitHub {e.code}: {hata_mesaji(e)}")
-    except (urllib.error.URLError, TimeoutError, OSError):
-        raise HTTPException(504, "GitHub'a ulasilamadi")
-    SON_TETIK[mod] = simdi
-    return {"durum": "tetiklendi", "mod": mod}
+        "
