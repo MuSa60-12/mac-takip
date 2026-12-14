@@ -1,10 +1,9 @@
-"""mac-takip API v0.4: Neon'daki mac ve oranlari sunar, yapay zeka analizi ve bulten cekme tetigi."""
+"""mac-takip API v0.4: Neon'daki mac ve oranlari sunar, Storm analiz motoru ve bulten cekme tetigi."""
 import json
 import os
 import secrets
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
@@ -36,7 +35,6 @@ def kolon(asama, alan):
     if asama == "acilis":
         return f"a.{alan}"
     return f"(case when r.mac_id is not null then r.{alan} else k.{alan} end)"
-
 
 app = FastAPI(title="mac-takip api", version="0.4.0")
 origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
@@ -312,32 +310,16 @@ def mac(mac_id: int):
     return o
 
 
-# ---------------------------------------------------------------- yapay zeka analizi
-def _int_env(ad, varsayilan):
-    try:
-        return int(os.environ.get(ad, "") or varsayilan)
-    except ValueError:
-        return varsayilan
-
-
-ANALIZ_MODEL = os.environ.get("ANALIZ_MODEL", "") or "gemini-2.5-flash"
-ANALIZ_LIMIT = _int_env("ANALIZ_GUNLUK_LIMIT", 60)  # gunde en fazla bu kadar yeni analiz
+# ---------------------------------------------------------------- Storm analiz motoru
+# Storm: arsivdeki benzer maclara, lig tabanina ve oran hareketine dayanan, ucretsiz ve
+# dis servis kullanmayan kendi istatistik motorumuz (dil modeli degildir, kural tabanlidir).
+STORM_SURUM = "Storm v1"
 ANALIZ_ONBELLEK = OrderedDict()
-ANALIZ_SAYAC = {"gun": None, "adet": 0}
 ANA_PAZAR = [
     "ms1", "msx", "ms2", "cs1x", "cs12", "csx2",
     "au15_alt", "au15_ust", "au25_alt", "au25_ust", "au35_alt", "au35_ust",
     "kg_var", "kg_yok", "iy1", "iyx", "iy2",
 ]
-ANALIZ_SISTEM = (
-    "Sen futbol oranlarini istatistiksel olarak yorumlayan bir analistsin. "
-    "Yalnizca sana verilen sayilara dayan, sayi uydurma, verilmeyen bilgiyi (sakatlik, form, hava) bilmiyormus gibi davran. "
-    "Kesin sonuc tahmini verme, olasilik ve belirsizlik dili kullan, bahis tavsiyesi verme. "
-    "Turkce yaz, toplam en fazla 180 kelime, su basliklarla (kalin yazarak): "
-    "**Ozet**, **Oran hareketi**, **Gecmis benzer maclar**, **Dikkat**. "
-    "Acilis orani yoksa oran hareketi icin bunu belirt. Benzer mac sayisi 30'un altindaysa guvenin dusuk oldugunu soyle. "
-    "Piyasanin ima ettigi olasiliklari ve benzer maclarin gerceklesme yuzdelerini karsilastir, fark varsa belirt."
-)
 SONUC_SAYIM = """
 count(*) as n,
 count(*) filter (where m.skor_ev > m.skor_dep) as ev,
@@ -433,52 +415,134 @@ def hata_mesaji(e):
     return str(m)[:150]
 
 
-def gemini_metin(baglam):
-    anahtar = os.environ.get("GEMINI_API_KEY", "")
-    if not anahtar:
-        raise HTTPException(503, "GEMINI_API_KEY tanimli degil (Render ortam degiskeni)")
-    model_adi = ANALIZ_MODEL.removeprefix("models/")
-    govde = json.dumps({
-        "system_instruction": {
-            "parts": [{"text": ANALIZ_SISTEM}],
-        },
-        "contents": [{
-            "role": "user",
-            "parts": [{
-                "text": "Mac verisi (JSON):\n" + json.dumps(baglam, ensure_ascii=False)
-                        + "\n\nBu veriye dayanarak analizi yaz.",
-            }],
-        }],
-        "generationConfig": {
-            "maxOutputTokens": 900,
-        },
-    }).encode("utf-8")
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{urllib.parse.quote(model_adi, safe='')}:generateContent"
-    )
-    istek = urllib.request.Request(
-        url,
-        data=govde,
-        headers={
-            "x-goog-api-key": anahtar,
-            "content-type": "application/json",
-        },
-        method="POST",
-    )
+def tr_sayi(v, n=1):
+    """Turkce ondalik virgul."""
+    return f"{v:.{n}f}".replace(".", ",")
+
+
+def ikili_yuzde(a, b):
+    """Iki sonuclu pazarda (alt/ust, var/yok) marji temizlenmis ilk sonucun yuzdesi."""
     try:
-        with urllib.request.urlopen(istek, timeout=60) as yanit:
-            veri = json.loads(yanit.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        raise HTTPException(502, f"yapay zeka hatasi {e.code}: {hata_mesaji(e)}")
-    except (urllib.error.URLError, TimeoutError, OSError):
-        raise HTTPException(504, "yapay zeka servisine ulasilamadi")
-    adaylar = veri.get("candidates") or []
-    parcalar = (((adaylar[0] if adaylar else {}).get("content") or {}).get("parts")) or []
-    metin = "".join(p.get("text", "") for p in parcalar if isinstance(p.get("text"), str)).strip()
-    if not metin:
-        raise HTTPException(502, "yapay zeka bos yanit verdi")
-    return metin
+        x, y = 1 / float(a), 1 / float(b)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    return round(100 * x / (x + y), 1)
+
+
+def guven_etiketi(n):
+    return "düşük" if n < 30 else "orta" if n < 100 else "yüksek"
+
+
+def sik_seyrek(fark):
+    return "sık" if fark > 0 else "seyrek"
+
+
+def storm_metin(b):
+    """Baglamdaki sayilardan Turkce analiz metni uretir (sabit kurallar, ayni girdi = ayni cikti)."""
+    mac, ima = b["mac"], b["ima_edilen_olasilik_yuzde"]
+    guncel, acilis = b["guncel_oranlar"], b.get("acilis_oranlari")
+    benzer, taban = b.get("benzer_maclar_arsiv"), b.get("lig_tabani_arsiv")
+    ev, dep = mac["ev"], mac["deplasman"]
+    adlar = {"ev": ev, "beraberlik": "Beraberlik", "deplasman": dep}
+    bol = []
+
+    # --- Özet
+    en_iyi = max(("ev", "beraberlik", "deplasman"), key=lambda k: ima[k])
+    f = ima[en_iyi]
+    if en_iyi == "beraberlik" or f < 40:
+        durum = "dengeli bir maç görünüyor"
+    elif f >= 55:
+        durum = f"{adlar[en_iyi]} belirgin favori"
+    else:
+        durum = f"{adlar[en_iyi]} hafif favori"
+    ozet = [
+        f"Piyasa (marj temizlenmiş): {ev} %{tr_sayi(ima['ev'])}, beraberlik %{tr_sayi(ima['beraberlik'])}, "
+        f"{dep} %{tr_sayi(ima['deplasman'])} (marj %{tr_sayi(ima['marj_yuzde'])}); {durum}."
+    ]
+    ust_ima = ikili_yuzde(guncel.get("au25_ust"), guncel.get("au25_alt"))
+    kg_ima = ikili_yuzde(guncel.get("kg_var"), guncel.get("kg_yok"))
+    ek = []
+    if ust_ima is not None:
+        ek.append(f"2,5 üst %{tr_sayi(ust_ima)}")
+    if kg_ima is not None:
+        ek.append(f"KG var %{tr_sayi(kg_ima)}")
+    if ek:
+        ozet.append("Piyasanın ima ettiği: " + ", ".join(ek) + ".")
+    if benzer and benzer["mac_sayisi"] >= 30:
+        farklar = {
+            "ev": benzer["ev_yuzde"] - ima["ev"],
+            "beraberlik": benzer["beraberlik_yuzde"] - ima["beraberlik"],
+            "deplasman": benzer["deplasman_yuzde"] - ima["deplasman"],
+        }
+        en_fark = max(farklar, key=lambda k: abs(farklar[k]))
+        buyuk = abs(farklar[en_fark])
+        uyum = "uyumlu" if buyuk <= 3 else "hafif ayrışıyor" if buyuk <= 6 else "belirgin ayrışıyor"
+        ayrinti = "" if uyum == "uyumlu" else (
+            f" ({adlar[en_fark]} geçmişte ima edilenden {tr_sayi(buyuk)} puan daha {sik_seyrek(farklar[en_fark])} gerçekleşmiş)"
+        )
+        ozet.append(f"Storm görüşü: piyasa ve geçmiş {uyum}{ayrinti}.")
+    bol.append("**Özet**\n" + " ".join(ozet))
+
+    # --- Oran hareketi
+    hareket = []
+    if b.get("guncel_oran_asamasi") != "kapanis":
+        hareket.append("Henüz kapanış oranı yok, yalnızca açılış oranı var; hareket hesaplanamaz.")
+    elif not acilis:
+        hareket.append("Açılış oranı kayıtlı değil, hareket hesaplanamaz.")
+    else:
+        degisim = {}
+        for z, ad in (("ms1", ev), ("msx", "Beraberlik"), ("ms2", dep)):
+            x, y = acilis.get(z), guncel.get(z)
+            if x and y:
+                degisim[z] = (ad, x, y, 100 * (y - x) / x)
+        if degisim:
+            for ad, x, y, d in degisim.values():
+                ok = "▼" if d < -0.4 else "▲" if d > 0.4 else "="
+                hareket.append(f"{ad}: {tr_sayi(x, 2)} → {tr_sayi(y, 2)} ({ok} %{tr_sayi(d)})")
+            z = min(degisim, key=lambda k: degisim[k][3])
+            ad, _, _, d = degisim[z]
+            if d <= -3:
+                hareket.append(f"En belirgin hareket: {ad} oranı düştü, piyasa bu yöne kaydı.")
+            elif max(v[3] for v in degisim.values()) < 3:
+                hareket.append("Belirgin bir hareket yok.")
+        else:
+            hareket.append("Açılış ve kapanış MS oranları karşılaştırılamadı.")
+    bol.append("**Oran hareketi**\n" + "\n".join(hareket))
+
+    # --- Geçmiş benzer maçlar
+    gecmis = []
+    if benzer:
+        gecmis.append(
+            f"Arşivde MS oranları benzer (±%{benzer['oran_bandi_yuzde']}) {benzer['mac_sayisi']} maç: "
+            f"{ev} %{tr_sayi(benzer['ev_yuzde'])}, beraberlik %{tr_sayi(benzer['beraberlik_yuzde'])}, "
+            f"{dep} %{tr_sayi(benzer['deplasman_yuzde'])}; 2,5 üst %{tr_sayi(benzer['ust25_yuzde'])}, "
+            f"KG var %{tr_sayi(benzer['kg_var_yuzde'])}"
+            + (f", gol ort. {tr_sayi(benzer['gol_ortalamasi'], 2)}." if benzer.get("gol_ortalamasi") is not None else ".")
+        )
+        if ust_ima is not None:
+            d = benzer["ust25_yuzde"] - ust_ima
+            if abs(d) >= 5:
+                gecmis.append(f"2,5 üst piyasanın ima ettiğinden {tr_sayi(abs(d))} puan daha {sik_seyrek(d)}.")
+        if kg_ima is not None:
+            d = benzer["kg_var_yuzde"] - kg_ima
+            if abs(d) >= 5:
+                gecmis.append(f"KG var piyasanın ima ettiğinden {tr_sayi(abs(d))} puan daha {sik_seyrek(d)}.")
+    else:
+        gecmis.append("Arşivde benzer oranlı maç bulunamadı.")
+    if taban:
+        gecmis.append(
+            f"Lig tabanı ({mac['lig']}, {taban['mac_sayisi']} maç): ev %{tr_sayi(taban['ev_yuzde'])}, "
+            f"beraberlik %{tr_sayi(taban['beraberlik_yuzde'])}, deplasman %{tr_sayi(taban['deplasman_yuzde'])}; "
+            f"2,5 üst %{tr_sayi(taban['ust25_yuzde'])}, KG var %{tr_sayi(taban['kg_var_yuzde'])}."
+        )
+    bol.append("**Geçmiş benzer maçlar**\n" + "\n".join(gecmis))
+
+    # --- Dikkat
+    n = benzer["mac_sayisi"] if benzer else 0
+    dikkat = [f"Örneklem {n} maç, güven {guven_etiketi(n)}." if benzer else "Örneklem yok, güven düşük."]
+    dikkat.append("Kadro, sakatlık ve form bilgisi yok; bu istatistiksel bir özettir, kesin tahmin değildir.")
+    bol.append("**Dikkat**\n" + " ".join(dikkat))
+    return "\n\n".join(bol)
 
 
 def oran_ozeti(d):
@@ -487,7 +551,7 @@ def oran_ozeti(d):
 
 @app.get("/mac/{mac_id}/analiz", dependencies=[Depends(yetki)])
 def analiz(mac_id: int, yenile: bool = False):
-    """Maci arsiv istatistikleriyle birlikte yapay zekaya yorumlatir."""
+    """Storm: maci arsiv istatistikleri ve oran hareketiyle yorumlar (ucretsiz, dis servis yok)."""
     with db() as c:
         r = c.execute(SECIM + " where m.id = %s", [mac_id]).fetchone()
         if not r:
@@ -499,7 +563,7 @@ def analiz(mac_id: int, yenile: bool = False):
             mac_id,
             str((r["acilis"] or {}).get("alinma")),
             str((r["kapanis"] or {}).get("alinma")),
-            ANALIZ_MODEL,
+            STORM_SURUM,
         )
         if not yenile and anahtar in ANALIZ_ONBELLEK:
             ANALIZ_ONBELLEK.move_to_end(anahtar)
@@ -507,12 +571,6 @@ def analiz(mac_id: int, yenile: bool = False):
         ek = c.execute(EK, [mac_id]).fetchone() or {}
         benzer = benzer_istatistik(c, mac_id, guncel)
         taban = lig_tabani(c, r["lig_kodu"], mac_id)
-
-    bugun = datetime.now(TR).date().isoformat()
-    if ANALIZ_SAYAC["gun"] != bugun:
-        ANALIZ_SAYAC["gun"], ANALIZ_SAYAC["adet"] = bugun, 0
-    if ANALIZ_SAYAC["adet"] >= ANALIZ_LIMIT:
-        raise HTTPException(429, f"gunluk analiz siniri doldu ({ANALIZ_LIMIT})")
 
     hareket = {
         z: v for z, v in (fark(r["acilis"], r["kapanis"]) or {}).items()
@@ -534,9 +592,7 @@ def analiz(mac_id: int, yenile: bool = False):
         "benzer_maclar_arsiv": benzer,
         "lig_tabani_arsiv": taban,
     }
-    metin = gemini_metin(baglam)
-    ANALIZ_SAYAC["adet"] += 1
-    sonuc = {"metin": metin, "model": ANALIZ_MODEL, "onbellek": False}
+    sonuc = {"metin": storm_metin(baglam), "model": STORM_SURUM, "onbellek": False}
     ANALIZ_ONBELLEK[anahtar] = sonuc
     while len(ANALIZ_ONBELLEK) > 300:
         ANALIZ_ONBELLEK.popitem(last=False)
