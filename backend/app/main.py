@@ -36,6 +36,7 @@ def kolon(asama, alan):
         return f"a.{alan}"
     return f"(case when r.mac_id is not null then r.{alan} else k.{alan} end)"
 
+
 app = FastAPI(title="mac-takip api", version="0.4.0")
 origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
@@ -318,7 +319,7 @@ def _int_env(ad, varsayilan):
         return varsayilan
 
 
-ANALIZ_MODEL = os.environ.get("ANALIZ_MODEL", "") or "claude-sonnet-5-5"
+ANALIZ_MODEL = os.environ.get("ANALIZ_MODEL", "") or "gemini-2.5-flash"
 ANALIZ_LIMIT = _int_env("ANALIZ_GUNLUK_LIMIT", 60)  # gunde en fazla bu kadar yeni analiz
 ANALIZ_ONBELLEK = OrderedDict()
 ANALIZ_SAYAC = {"gun": None, "adet": 0}
@@ -431,26 +432,35 @@ def hata_mesaji(e):
     return str(m)[:150]
 
 
-def claude_metin(baglam):
-    anahtar = os.environ.get("ANTHROPIC_API_KEY", "")
+def gemini_metin(baglam):
+    anahtar = os.environ.get("GEMINI_API_KEY", "")
     if not anahtar:
-        raise HTTPException(503, "ANTHROPIC_API_KEY tanimli degil (Render ortam degiskeni)")
+        raise HTTPException(503, "GEMINI_API_KEY tanimli degil (Render ortam degiskeni)")
+    model_adi = ANALIZ_MODEL.removeprefix("models/")
     govde = json.dumps({
-        "model": ANALIZ_MODEL,
-        "max_tokens": 900,
-        "system": ANALIZ_SISTEM,
-        "messages": [{
+        "system_instruction": {
+            "parts": [{"text": ANALIZ_SISTEM}],
+        },
+        "contents": [{
             "role": "user",
-            "content": "Mac verisi (JSON):\n" + json.dumps(baglam, ensure_ascii=False)
-                       + "\n\nBu veriye dayanarak analizi yaz.",
+            "parts": [{
+                "text": "Mac verisi (JSON):\n" + json.dumps(baglam, ensure_ascii=False)
+                        + "\n\nBu veriye dayanarak analizi yaz.",
+            }],
         }],
+        "generationConfig": {
+            "maxOutputTokens": 900,
+        },
     }).encode("utf-8")
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{urllib.parse.quote(model_adi, safe='')}:generateContent"
+    )
     istek = urllib.request.Request(
-        "https://api.anthropic.com/v1/messages",
+        url,
         data=govde,
         headers={
-            "x-api-key": anahtar,
-            "anthropic-version": "2023-06-01",
+            "x-goog-api-key": anahtar,
             "content-type": "application/json",
         },
         method="POST",
@@ -462,9 +472,9 @@ def claude_metin(baglam):
         raise HTTPException(502, f"yapay zeka hatasi {e.code}: {hata_mesaji(e)}")
     except (urllib.error.URLError, TimeoutError, OSError):
         raise HTTPException(504, "yapay zeka servisine ulasilamadi")
-    metin = "".join(
-        b.get("text", "") for b in veri.get("content", []) if b.get("type") == "text"
-    ).strip()
+    adaylar = veri.get("candidates") or []
+    parcalar = (((adaylar[0] if adaylar else {}).get("content") or {}).get("parts")) or []
+    metin = "".join(p.get("text", "") for p in parcalar if isinstance(p.get("text"), str)).strip()
     if not metin:
         raise HTTPException(502, "yapay zeka bos yanit verdi")
     return metin
@@ -523,7 +533,7 @@ def analiz(mac_id: int, yenile: bool = False):
         "benzer_maclar_arsiv": benzer,
         "lig_tabani_arsiv": taban,
     }
-    metin = claude_metin(baglam)
+    metin = gemini_metin(baglam)
     ANALIZ_SAYAC["adet"] += 1
     sonuc = {"metin": metin, "model": ANALIZ_MODEL, "onbellek": False}
     ANALIZ_ONBELLEK[anahtar] = sonuc
