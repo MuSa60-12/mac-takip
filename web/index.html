@@ -392,8 +392,8 @@ function detayCiz(m) {
     '<div class="takim" style="font-size:17px">' + esc(m.ev) + ' <span class="tire">–</span> ' + esc(m.dep) + '</div>' +
     '<div class="ust-satir"><span class="saat">' + esc(tamTarih(m.tarih)) + '</span>' + (skor ? '<span class="skor">' + esc(skor) + '</span>' : '') + '</div></div>' +
     '<div class="kart"><b>Ana pazarlar</b>' + detayHtml(m) + '</div>' +
-    '<div class="kart"><b>Yapay zeka analizi</b><div class="soluk kucuk">Arşivdeki benzer maçlara ve oran hareketine dayanan istatistiksel özet.</div>' +
-    '<div id="analizkutu" style="margin-top:8px"><button id="analizbtn" class="btn" type="button">Analiz et</button></div></div>' +
+    '<div class="kart"><b>Storm analizi</b><div class="soluk kucuk">Storm: arşivdeki benzer maçlara, lig tabanına ve oran hareketine dayanan istatistik motoru.</div>' +
+    '<div id="analizkutu" style="margin-top:8px"><button id="analizbtn" class="btn" type="button">Storm\'u çalıştır</button></div></div>' +
     '<div class="kart"><b>Diğer pazarlar</b> <span class="soluk kucuk">(' + sonPz.length + ')</span>' +
     (sonPz.length ? '<input id="pazarara" placeholder="Pazar ara" autocomplete="off" style="margin:8px 0">' : '') +
     '<div id="pazarlar">' + (sonPz.length ? pazarHtml(sonPz, '') : '<div class="bos">Bu maç için başka pazar yok</div>') + '</div></div>';
@@ -448,7 +448,7 @@ const analizHtml = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\
 async function analizYap(id, yenile) {
   const kutu = $('analizkutu');
   if (!kutu) return;
-  kutu.innerHTML = '<div class="soluk kucuk">Analiz hazırlanıyor… (30 saniyeye kadar sürebilir)</div>';
+  kutu.innerHTML = '<div class="soluk kucuk">Storm çalışıyor… (sunucu uyuyorsa bir dakika sürebilir)</div>';
   try {
     const r = await api('/mac/' + id + '/analiz', yenile ? [['yenile', 'true']] : null);
     if (detayNo !== id) return;
