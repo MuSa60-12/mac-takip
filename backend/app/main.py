@@ -1,4 +1,5 @@
-"""mac-takip API v0.5: Neon'daki mac ve oranlari sunar, Storm (ucretsiz) ve Gemini analiz motorlari, bulten cekme tetigi."""
+"""mac-takip API v0.5.1: Neon'daki mac ve oranlari sunar, Storm (ucretsiz) ve Gemini analiz motorlari, bulten cekme tetigi."""
+import http.cookiejar
 import json
 import os
 import secrets
@@ -38,7 +39,7 @@ def kolon(asama, alan):
     return f"(case when r.mac_id is not null then r.{alan} else k.{alan} end)"
 
 
-app = FastAPI(title="mac-takip api", version="0.5.0")
+app = FastAPI(title="mac-takip api", version="0.5.1")
 origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -770,3 +771,58 @@ def cekim_baslat(mod: str):
         raise HTTPException(504, "GitHub'a ulasilamadi")
     SON_TETIK[mod] = simdi
     return {"durum": "tetiklendi", "mod": mod}
+
+
+# ---------------------------------------------------------------- morebets erisim testi (gecici tani)
+MB_BASE = "https://arsiv.mackolik.com"
+MB_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+         "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+SON_TANI = [0.0]
+
+
+def mb_dene(ad, mac_no, url, opener, basliklar):
+    istek = urllib.request.Request(url, headers=basliklar)
+    try:
+        with opener.open(istek, timeout=20) as y:
+            ham, kod = y.read(), y.status
+    except urllib.error.HTTPError as e:
+        ham, kod = (e.read() or b""), e.code
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        return {"deneme": ad, "mac": mac_no, "kod": None, "hata": type(e).__name__}
+    metin = ham.decode("utf-8", "replace")
+    out = {"deneme": ad, "mac": mac_no, "kod": kod, "bayt": len(ham),
+           "ornek": " ".join(metin.split())[:80]}
+    if kod == 200:
+        try:
+            out["pazar"] = len(((json.loads(metin).get("Event") or {}).get("Markets")) or [])
+        except (ValueError, AttributeError):
+            out["pazar"] = None
+    return out
+
+
+@app.get("/tani/morebets", dependencies=[Depends(yetki)])
+def tani_morebets():
+    """Render sunucusundan Mackolik morebets ucune erisilip erisilemedigini dener (yalnizca tani, veri yazmaz)."""
+    simdi = time.time()
+    if simdi - SON_TANI[0] < 30:
+        raise HTTPException(429, "30 saniye bekle")
+    SON_TANI[0] = simdi
+    with db() as c:
+        r = c.execute(
+            "select m.id from matches m join odds_snapshots a on a.mac_id = m.id and a.asama = 'acilis' "
+            "where m.tarih > now() order by m.tarih limit 1"
+        ).fetchone()
+    maclar = ([r["id"]] if r else []) + [3272603]
+    basliklar = {
+        "User-Agent": MB_UA, "Accept": "*/*", "Accept-Language": "tr,en-US;q=0.9,en;q=0.8",
+        "Referer": MB_BASE + "/Canli-Sonuclar", "X-Requested-With": "XMLHttpRequest",
+    }
+    sonuc = []
+    for mac_no in maclar:
+        url = f"{MB_BASE}/AjaxHandlers/IddaaHandler.aspx?command=morebets&mac={int(mac_no)}&type=1"
+        sonuc.append(mb_dene("duz", mac_no, url, urllib.request.build_opener(), basliklar))
+        jar = http.cookiejar.CookieJar()
+        op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+        sonuc.append(mb_dene("sayfa", mac_no, MB_BASE + "/Genis-Iddaa-Programi", op, {"User-Agent": MB_UA}))
+        sonuc.append(mb_dene("oturumlu", mac_no, url, op, basliklar))
+    return {"sonuc": sonuc}
