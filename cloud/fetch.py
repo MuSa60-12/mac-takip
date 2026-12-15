@@ -1,5 +1,10 @@
 """Bulut cekim: Mackolik program ucu -> Neon.
-Kullanim: python cloud/fetch.py acilis|kapanis|sonuc"""
+Kullanim: python cloud/fetch.py acilis|kapanis|sonuc
+
+Program ucu yalniz 23 ana orani verir. Iy/Ms ve detay pazarlar (match_detail) icin
+acilis ve kapanis sonunda maclar icin morebets ucu de cagrilir (en iyi gayretle: hata olursa
+ana cekim etkilenmez). Ortam degiskenleri: MOREBETS=0 kapatir, MOREBETS_LIMIT (varsayilan 120)
+calisma basina en fazla istek, MOREBETS_ARALIK (varsayilan 1.2) istekler arasi saniye."""
 import json
 import os
 import re
@@ -26,6 +31,41 @@ ORAN = {
     "au35_alt": 46, "au35_ust": 47,
 }
 ODDS = list(ORAN)
+
+# --- morebets (Iy/Ms + detay pazarlar) ---
+# export_neon.py ile ayni kurallar: pazar_cikar.csv'deki 26 pazar atlanir, GENIS'te olan
+# (tip, sov, sonuc) genis sutunlara gider (burada yalniz Iy/Ms yazilir), kalani match_detail.detay'a.
+PAZAR_CIKAR = {44, 142, 143, 144, 145, 147, 148, 149, 150, 151, 152, 157, 203, 216, 218, 220,
+               222, 224, 225, 226, 231, 299, 301, 331, 338, 340}
+GENIS = {
+    1: (None, {1: "ms1", 2: "msx", 3: "ms2"}),
+    3: (None, {1: "cs1x", 2: "cs12", 3: "csx2"}),
+    5: (None, {
+        1: "iyms_11", 2: "iyms_1x", 3: "iyms_12",
+        4: "iyms_x1", 5: "iyms_xx", 6: "iyms_x2",
+        7: "iyms_21", 8: "iyms_2x", 9: "iyms_22",
+    }),
+    7: (None, {1: "iy1", 2: "iyx", 3: "iy2"}),
+    11: (1.5, {1: "au15_alt", 2: "au15_ust"}),
+    12: (2.5, {1: "au25_alt", 2: "au25_ust"}),
+    13: (3.5, {1: "au35_alt", 2: "au35_ust"}),
+    14: (1.5, {1: "iyau15_alt", 2: "iyau15_ust"}),
+    38: (None, {1: "kg_var", 2: "kg_yok"}),
+    43: (None, {1: "tga_01", 2: "tga_23", 3: "tga_45", 4: "tga_6p"}),
+}
+IYMS = ["iyms_11", "iyms_1x", "iyms_12", "iyms_x1", "iyms_xx", "iyms_x2",
+        "iyms_21", "iyms_2x", "iyms_22"]
+
+
+def env_sayi(ad, varsayilan, tur):
+    try:
+        return tur(os.environ.get(ad, varsayilan))
+    except (TypeError, ValueError):
+        return tur(varsayilan)
+
+
+MB_LIMIT = env_sayi("MOREBETS_LIMIT", 120, int)
+MB_ARALIK = env_sayi("MOREBETS_ARALIK", 1.2, float)
 
 BITIS_DK = 120  # baslangictan bu kadar dk sonra mac bitmis sayilir, skor ancak o zaman yazilir
 BASLIK = {
@@ -212,6 +252,184 @@ def oran_yaz(cur, kay, asama):
         f"values (%(id)s, '{asama}', {yer}) {son}", kay)
 
 
+class Engel(Exception):
+    pass
+
+
+def js_literal(raw):
+    """JSON ise dogrudan okur; degilse JS nesne yazimini (tirnaksiz anahtar, tek tirnak) JSON'a cevirir."""
+    raw = raw.strip()
+    try:
+        return json.loads(raw)
+    except ValueError:
+        pass
+    out, i, n = [], 0, len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch in "\"'":
+            q, j, buf = ch, i + 1, []
+            while j < n and raw[j] != q:
+                if raw[j] == "\\" and j + 1 < n:
+                    buf.append(raw[j:j + 2])
+                    j += 2
+                else:
+                    buf.append(raw[j])
+                    j += 1
+            s = "".join(buf)
+            if q == "'":
+                s = s.replace('"', '\\"').replace("\\'", "'")
+            out.append('"' + s + '"')
+            i = j + 1
+        elif ch.isalpha() or ch in "_$":
+            j = i
+            while j < n and (raw[j].isalnum() or raw[j] in "_$"):
+                j += 1
+            k = j
+            while k < n and raw[k] in " \t\r\n":
+                k += 1
+            out.append('"' + raw[i:j] + '"' if k < n and raw[k] == ":" else raw[i:j])
+            i = j
+        else:
+            out.append(ch)
+            i += 1
+    return json.loads("".join(out))
+
+
+def mb_odd(x):
+    """Sitenin kurali: Odd 1 veya altindaysa '-' (oran yok)."""
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 1.0 else None
+
+
+def morebets_cek(mid):
+    oturum()
+    r = sc.get(
+        BASE + "/AjaxHandlers/IddaaHandler.aspx",
+        params={"command": "morebets", "mac": mid, "type": 1},
+        headers={"Referer": BASE + "/Canli-Sonuclar", "X-Requested-With": "XMLHttpRequest"},
+        timeout=20)
+    if r.status_code in (403, 429):
+        raise Engel(f"HTTP {r.status_code}")
+    r.raise_for_status()
+    return r.text
+
+
+def morebets_ayir(metin):
+    """-> (iyms {sutun: oran}, detay {tip: {sov: [oranlar]}}, pazar_sayisi). export_neon.py ile ayni biçim."""
+    try:
+        veri = js_literal(metin)
+        pazarlar = (veri.get("Event") or {}).get("Markets") or []
+    except Exception as e:
+        raise ValueError(f"ayrisamadi ({type(e).__name__}): {metin[:120]!r}")
+    iyms, detay = {}, {}
+    for m in pazarlar:
+        tip = tam((m.get("MarketType") or {}).get("Id"))
+        if tip is None or tip in PAZAR_CIKAR:
+            continue
+        try:
+            sov = float(m.get("SOV")) if m.get("SOV") is not None else 0.0
+        except (TypeError, ValueError):
+            sov = 0.0
+        for o in m.get("Outcomes") or []:
+            no, odd = tam(o.get("OutcomeNo")), mb_odd(o.get("Odd"))
+            if no is None or no < 1 or odd is None:
+                continue
+            g = GENIS.get(tip)
+            if g is not None:
+                bek, harita = g
+                if no in harita and (bek is None or abs(sov - bek) < 1e-9):
+                    if tip == 5:
+                        iyms[harita[no]] = odd
+                    continue
+            lst = detay.setdefault(str(tip), {}).setdefault(f"{sov:g}", [])
+            while len(lst) < no:
+                lst.append(None)
+            lst[no - 1] = round(odd, 2)
+    return iyms, detay, len(pazarlar)
+
+
+def _sql_iyms(asama):
+    # acilis: ilk gorulen deger korunur; kapanis: yeni deger yazilir (bos gelirse eskisi kalir)
+    kalip = "{c} = coalesce({c}, %({c})s::numeric)" if asama == "acilis" else "{c} = coalesce(%({c})s::numeric, {c})"
+    return ("update odds_snapshots set " + ", ".join(kalip.format(c=c) for c in IYMS)
+            + " where mac_id = %(id)s and asama = %(asama)s")
+
+
+SQL_IYMS = {"acilis": _sql_iyms("acilis"), "kapanis": _sql_iyms("kapanis")}
+SQL_DETAY = ("insert into match_detail (mac_id, detay) values (%s, %s::jsonb) "
+             "on conflict (mac_id) do update set detay = excluded.detay")
+SQL_DETAY_ISARET = ("insert into match_detail (mac_id, detay) values (%s, '{}'::jsonb) "
+                    "on conflict (mac_id) do nothing")
+
+
+def zenginlestir(hedef, asama, yalniz_eksik):
+    """Maclar icin morebets'ten Iy/Ms + detay pazarlari yazar. Hata olursa ana cekimi bozmaz."""
+    if os.environ.get("MOREBETS") == "0" or not hedef:
+        return
+    sayac, ilk_hata, ornek, aday, islenen = Counter(), None, None, 0, 0
+    try:
+        with baglan() as c, c.cursor() as cur:
+            ids = [k["id"] for k in sorted(tekil(hedef), key=lambda k: k["tarih"])]
+            if yalniz_eksik:
+                cur.execute(
+                    "select t.x from unnest(%s::bigint[]) as t(x) "
+                    "where not exists (select 1 from match_detail d where d.mac_id = t.x)", (ids,))
+                var = {r[0] for r in cur.fetchall()}
+                ids = [i for i in ids if i in var]
+            aday = len(ids)
+            ids = ids[:MB_LIMIT]
+            ardisik = 0
+            for n, mid in enumerate(ids):
+                if n:
+                    time.sleep(MB_ARALIK)
+                islenen += 1
+                try:
+                    metin = morebets_cek(mid)
+                    iyms, detay, npaz = morebets_ayir(metin) if metin.strip() else ({}, {}, 0)
+                except Engel as e:
+                    sayac["engel"] += 1
+                    ilk_hata = ilk_hata or str(e)
+                    print("morebets engel, bu calismada durduruluyor:", e)
+                    break
+                except Exception as e:
+                    sayac["hata"] += 1
+                    ardisik += 1
+                    ilk_hata = ilk_hata or f"{type(e).__name__}: {str(e)[:160]}"
+                    if ardisik >= 3:
+                        print("morebets art arda 3 hata, bu calismada durduruluyor")
+                        break
+                    continue
+                ardisik = 0
+                if iyms:
+                    p = {col: iyms.get(col) for col in IYMS}
+                    p.update(id=mid, asama=asama)
+                    cur.execute(SQL_IYMS[asama], p)
+                    sayac["iyms"] += 1
+                if detay:
+                    cur.execute(SQL_DETAY, (mid, json.dumps(detay, separators=(",", ":"), ensure_ascii=False)))
+                    sayac["detay"] += 1
+                else:
+                    cur.execute(SQL_DETAY_ISARET, (mid,))
+                    sayac["bos"] += 1
+                sayac["ok"] += 1
+                if ornek is None and (iyms or detay):
+                    ornek = (mid, npaz, len(iyms), len(detay))
+                if sayac["ok"] % 20 == 0:
+                    c.commit()
+            c.commit()
+    except Exception as e:
+        print("morebets zenginlestirme hatasi (ana cekim etkilenmedi):", type(e).__name__, str(e)[:200])
+    finally:
+        print(f"morebets {asama}: aday {aday}, istek {islenen}, " + ", ".join(f"{k} {v}" for k, v in sorted(sayac.items())))
+        if ilk_hata:
+            print("morebets ilk hata:", ilk_hata)
+        if ornek:
+            print("morebets ornek: mac %s, %s pazar, %s iyms sutunu, %s detay tipi" % ornek)
+
+
 def tekil(kay):
     """Ayni mac iki gunun programinda gorunurse tek kayit birakir."""
     return list({k["id"]: k for k in kay}.values())
@@ -221,6 +439,7 @@ def acilis():
     bugun = datetime.now(TR).date()
     gun_sayisi = 6  # dun .. bugun+4: program en fazla ~3 gun sonrasini gosterir, daha uzaktaki tekil satirlar alinmaz
     hata = 0
+    acilis_hedef = []
     with baglan() as c, c.cursor() as cur:
         # Dun de taranir: Mackolik gece yarisindan sonraki maclari onceki gunun programinda verir.
         for i in range(-1, gun_sayisi - 1):
@@ -237,7 +456,9 @@ def acilis():
             oranli = [k for k in kay if k["ms1"] is not None and k["tarih"] > simdi]
             oran_yaz(cur, oranli, "acilis")
             c.commit()
+            acilis_hedef += oranli
             print(gun, len(kay), "mac,", len(oranli), "oranli")
+    zenginlestir(acilis_hedef, "acilis", True)
     if hata == gun_sayisi:
         sys.exit(1)
 
@@ -270,6 +491,7 @@ def kapanis(min_dk=1, max_dk=16):
         oran_yaz(cur, hedef, "kapanis")
         c.commit()
     print(len(hedef), "macin kapanisi yazildi")
+    zenginlestir(hedef, "kapanis", False)
 
 
 def sonuc():
