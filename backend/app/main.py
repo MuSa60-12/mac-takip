@@ -1,4 +1,4 @@
-"""mac-takip API v0.5.1: Neon'daki mac ve oranlari sunar, Storm (ucretsiz) ve Gemini analiz motorlari, bulten cekme tetigi."""
+"""mac-takip API v0.5.2: Neon'daki mac ve oranlari sunar, Storm (ucretsiz) ve Gemini analiz motorlari, bulten cekme tetigi."""
 import http.cookiejar
 import json
 import os
@@ -39,7 +39,7 @@ def kolon(asama, alan):
     return f"(case when r.mac_id is not null then r.{alan} else k.{alan} end)"
 
 
-app = FastAPI(title="mac-takip api", version="0.5.1")
+app = FastAPI(title="mac-takip api", version="0.5.2")
 origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -298,6 +298,13 @@ def mac(mac_id: int):
         r = c.execute(SECIM + " where m.id = %s", [mac_id]).fetchone()
         if not r:
             raise HTTPException(404, "mac bulunamadi")
+        try:
+            if morebets_tazele(c, r):
+                c.commit()
+                r = c.execute(SECIM + " where m.id = %s", [mac_id]).fetchone()
+        except Exception as e:
+            c.rollback()
+            print("morebets tazeleme hatasi:", type(e).__name__, str(e)[:200])
         ek = c.execute(EK, [mac_id]).fetchone() or {}
         d = c.execute("select detay from match_detail where mac_id = %s", [mac_id]).fetchone()
         pazarlar = pazar_listesi(c, d["detay"] if d else None)
@@ -779,6 +786,193 @@ MB_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
          "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
 SON_TANI = [0.0]
 
+# --- mac detayi acilirken eksik Iy/Ms + detay pazarlari Mackolik morebets ucundan alma ---
+# fetch.py / export_neon.py ile ayni kurallar: pazar_cikar'daki 26 pazar atlanir, GENIS'tekiler genis
+# sutunlara (burada yalniz Iy/Ms), kalani match_detail.detay'a gider.
+PAZAR_CIKAR = {44, 142, 143, 144, 145, 147, 148, 149, 150, 151, 152, 157, 203, 216, 218, 220,
+               222, 224, 225, 226, 231, 299, 301, 331, 338, 340}
+GENIS = {
+    1: (None, {1: "ms1", 2: "msx", 3: "ms2"}),
+    3: (None, {1: "cs1x", 2: "cs12", 3: "csx2"}),
+    5: (None, {
+        1: "iyms_11", 2: "iyms_1x", 3: "iyms_12",
+        4: "iyms_x1", 5: "iyms_xx", 6: "iyms_x2",
+        7: "iyms_21", 8: "iyms_2x", 9: "iyms_22",
+    }),
+    7: (None, {1: "iy1", 2: "iyx", 3: "iy2"}),
+    11: (1.5, {1: "au15_alt", 2: "au15_ust"}),
+    12: (2.5, {1: "au25_alt", 2: "au25_ust"}),
+    13: (3.5, {1: "au35_alt", 2: "au35_ust"}),
+    14: (1.5, {1: "iyau15_alt", 2: "iyau15_ust"}),
+    38: (None, {1: "kg_var", 2: "kg_yok"}),
+    43: (None, {1: "tga_01", 2: "tga_23", 3: "tga_45", 4: "tga_6p"}),
+}
+IYMS = ["iyms_11", "iyms_1x", "iyms_12", "iyms_x1", "iyms_xx", "iyms_x2",
+        "iyms_21", "iyms_2x", "iyms_22"]
+MB_BASLIK = {
+    "User-Agent": MB_UA, "Accept": "*/*", "Accept-Language": "tr,en-US;q=0.9,en;q=0.8",
+    "Referer": MB_BASE + "/Canli-Sonuclar", "X-Requested-With": "XMLHttpRequest",
+}
+SON_MB = {}        # mac id -> son deneme zamani (ayni maci 10 dk icinde tekrar cekme)
+MB_ENGEL = [0.0]   # 403/429 gelirse bu zamana kadar Mackolik'e istek atma
+
+
+def js_literal(raw):
+    """JSON ise dogrudan okur; degilse JS nesne yazimini (tirnaksiz anahtar, tek tirnak) JSON'a cevirir."""
+    raw = raw.strip()
+    try:
+        return json.loads(raw)
+    except ValueError:
+        pass
+    out, i, n = [], 0, len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch in "\"'":
+            q, j, buf = ch, i + 1, []
+            while j < n and raw[j] != q:
+                if raw[j] == "\\" and j + 1 < n:
+                    buf.append(raw[j:j + 2])
+                    j += 2
+                else:
+                    buf.append(raw[j])
+                    j += 1
+            t = "".join(buf)
+            if q == "'":
+                t = t.replace('"', '\\"').replace("\\'", "'")
+            out.append('"' + t + '"')
+            i = j + 1
+        elif ch.isalpha() or ch in "_$":
+            j = i
+            while j < n and (raw[j].isalnum() or raw[j] in "_$"):
+                j += 1
+            k = j
+            while k < n and raw[k] in " \t\r\n":
+                k += 1
+            out.append('"' + raw[i:j] + '"' if k < n and raw[k] == ":" else raw[i:j])
+            i = j
+        else:
+            out.append(ch)
+            i += 1
+    donusen = "".join(out)
+    try:
+        return json.loads(donusen)
+    except ValueError as e:
+        p = getattr(e, "pos", 0) or 0
+        raise ValueError(f"{getattr(e, 'msg', e)} @{p}: {donusen[max(0, p - 50):p + 50]!r}")
+
+
+def mb_odd(x):
+    """Sitenin kurali: Odd 1 veya altindaysa '-' (oran yok)."""
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 1.0 else None
+
+
+def tam_sayi(x):
+    try:
+        return int(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def morebets_ayir(metin):
+    """-> (iyms {sutun: oran}, detay {tip: {sov: [oranlar]}}, pazar_sayisi). export_neon.py ile ayni biçim."""
+    try:
+        veri = js_literal(metin)
+        pazarlar = (veri.get("Event") or {}).get("Markets") or []
+    except Exception as e:
+        raise ValueError(f"ayrisamadi ({type(e).__name__}): {str(e)[:200]}")
+    iyms, detay = {}, {}
+    for m in pazarlar:
+        tip = tam_sayi((m.get("MarketType") or {}).get("Id"))
+        if tip is None or tip in PAZAR_CIKAR:
+            continue
+        try:
+            sov = float(m.get("SOV")) if m.get("SOV") is not None else 0.0
+        except (TypeError, ValueError):
+            sov = 0.0
+        for o in m.get("Outcomes") or []:
+            no, odd = tam_sayi(o.get("OutcomeNo")), mb_odd(o.get("Odd"))
+            if no is None or no < 1 or odd is None:
+                continue
+            g = GENIS.get(tip)
+            if g is not None:
+                bek, harita = g
+                if no in harita and (bek is None or abs(sov - bek) < 1e-9):
+                    if tip == 5:
+                        iyms[harita[no]] = odd
+                    continue
+            lst = detay.setdefault(str(tip), {}).setdefault(f"{sov:g}", [])
+            while len(lst) < no:
+                lst.append(None)
+            lst[no - 1] = round(odd, 2)
+    return iyms, detay, len(pazarlar)
+
+
+def morebets_getir(mac_no):
+    url = f"{MB_BASE}/AjaxHandlers/IddaaHandler.aspx?command=morebets&mac={int(mac_no)}&type=1"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=MB_BASLIK), timeout=15) as y:
+        return y.read().decode("utf-8", "replace")
+
+
+def _sql_iyms(asama):
+    # acilis: ilk gorulen deger korunur; kapanis: yeni deger yazilir (bos gelirse eskisi kalir)
+    kalip = "{c} = coalesce({c}, %({c})s::numeric)" if asama == "acilis" else "{c} = coalesce(%({c})s::numeric, {c})"
+    return ("update odds_snapshots set " + ", ".join(kalip.format(c=c) for c in IYMS)
+            + " where mac_id = %(id)s and asama = %(asama)s")
+
+
+SQL_IYMS = {"acilis": _sql_iyms("acilis"), "kapanis": _sql_iyms("kapanis")}
+SQL_DETAY = ("insert into match_detail (mac_id, detay) values (%s, %s::jsonb) "
+             "on conflict (mac_id) do update set detay = excluded.detay")
+SQL_DETAY_ISARET = ("insert into match_detail (mac_id, detay) values (%s, '{}'::jsonb) "
+                    "on conflict (mac_id) do nothing")
+
+
+def morebets_tazele(c, r):
+    """Arsiv kaydi olmayan (bot) macta Iy/Ms veya detay eksikse Mackolik'ten ceker, Neon'a yazar.
+    Degisiklik yapildiysa True doner. Hata olursa cagiran yakalar."""
+    if os.environ.get("MOREBETS_API") == "0":
+        return False
+    mac_id = r["id"]
+    simdi = time.time()
+    if simdi < MB_ENGEL[0] or simdi - SON_MB.get(mac_id, 0) < 600:
+        return False
+    var = {x["asama"]: x["iyms"] for x in c.execute(
+        "select asama, iyms_11 is not null as iyms from odds_snapshots where mac_id = %s", [mac_id]).fetchall()}
+    if not var or "arsiv" in var:
+        return False
+    d = c.execute("select detay from match_detail where mac_id = %s", [mac_id]).fetchone()
+    kapanis_eksik = "kapanis" in var and not var["kapanis"]
+    if d is not None and not kapanis_eksik:
+        return False
+    SON_MB[mac_id] = simdi
+    try:
+        metin = morebets_getir(mac_id)
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 429):
+            MB_ENGEL[0] = simdi + 900
+        return False
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return False
+    iyms, detay = ({}, {}) if not metin.strip() else morebets_ayir(metin)[:2]
+    if ozet(r)["bitti"]:
+        hedef = ["kapanis"] if "kapanis" in var else ["acilis"]
+    else:
+        hedef = [a for a in ("acilis", "kapanis") if a in var]
+    if iyms:
+        for a in hedef:
+            p = {col: iyms.get(col) for col in IYMS}
+            p.update(id=mac_id, asama=a)
+            c.execute(SQL_IYMS[a], p)
+    if detay:
+        c.execute(SQL_DETAY, [mac_id, json.dumps(detay, separators=(",", ":"), ensure_ascii=False)])
+    elif d is None:
+        c.execute(SQL_DETAY_ISARET, [mac_id])
+    return bool(iyms or detay or d is None)
+
 
 def mb_dene(ad, mac_no, url, opener, basliklar):
     istek = urllib.request.Request(url, headers=basliklar)
@@ -792,11 +986,12 @@ def mb_dene(ad, mac_no, url, opener, basliklar):
     metin = ham.decode("utf-8", "replace")
     out = {"deneme": ad, "mac": mac_no, "kod": kod, "bayt": len(ham),
            "ornek": " ".join(metin.split())[:80]}
-    if kod == 200:
+    if kod == 200 and "IddaaHandler" in url:
         try:
-            out["pazar"] = len(((json.loads(metin).get("Event") or {}).get("Markets")) or [])
-        except (ValueError, AttributeError):
-            out["pazar"] = None
+            iyms, detay, npaz = morebets_ayir(metin)
+            out["ornek"] = f"AYRISTI: {npaz} pazar, {len(iyms)} iyms, {len(detay)} detay tipi"
+        except ValueError as e:
+            out["ornek"] = "AYRISMA HATASI: " + str(e)[:220]
     return out
 
 
