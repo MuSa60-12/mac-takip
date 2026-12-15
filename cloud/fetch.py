@@ -554,6 +554,52 @@ def teshis():
         tara(tam_url.split("/")[-1][:40], js_metin)
 
 
+def morebets_deneme():
+    """morebets ucunu farkli istek bicimleriyle dener, hangisinin 200 verdigini yazar (veritabani kullanmaz)."""
+    print("\n== morebets denemesi ==")
+    ids = []
+    try:
+        kay = satirlar(program_cek(datetime.now(TR).strftime("%d.%m.%Y"), 1, 1, -1))
+        ids += [k["id"] for k in kay if k["ms1"] is not None][:1]
+    except Exception as e:
+        print("ornek mac alinamadi:", str(e)[:80])
+    ids.append(3272603)  # eski arsiv maci (Besiktas-Rizespor 2019)
+    xhr = {"X-Requested-With": "XMLHttpRequest"}
+
+    def dene(ad, params, headers, onsayfa=None, yeni=False):
+        try:
+            if yeni:
+                kur()
+            oturum()
+            if onsayfa:
+                sc.get(BASE + onsayfa, timeout=20)
+            r = sc.get(BASE + "/AjaxHandlers/IddaaHandler.aspx", params=params, headers=headers, timeout=20)
+            print(f"  {ad}: {r.status_code}, {len(r.text)} bayt, {' '.join(r.text.split())[:90]!r}")
+        except Exception as e:
+            print(f"  {ad}: hata {str(e)[:80]}")
+        time.sleep(1)
+
+    for mid in ids:
+        print(f"-- mac {mid}")
+        p1 = {"command": "morebets", "mac": mid, "type": 1}
+        p0 = {"command": "morebets", "mac": mid}
+        canli = BASE + "/Canli-Sonuclar"
+        dene("mevcut (type=1, Canli-Sonuclar referer)", p1, {"Referer": canli, **xhr})
+        dene("type yok", p0, {"Referer": canli, **xhr})
+        dene("referer Genis-Iddaa-Programi", p1, {"Referer": BASE + "/Genis-Iddaa-Programi", **xhr})
+        dene("referer Mac sayfasi", p1, {"Referer": f"{BASE}/Mac/{mid}/x", **xhr})
+        dene("XHR basligi yok", p1, {"Referer": canli})
+        dene("baslik yok", p1, None)
+        dene("Canli-Sonuclar'a girdikten sonra", p1, {"Referer": canli, **xhr}, onsayfa="/Canli-Sonuclar")
+        dene("yeni oturum + Canli-Sonuclar", p1, {"Referer": canli, **xhr}, onsayfa="/Canli-Sonuclar", yeni=True)
+        try:
+            r = sc.get(f"{BASE}/Mac/{mid}/x", timeout=20)
+            print(f"  mac sayfasi: {r.status_code}, {len(r.text)} bayt, oran tablosu: {'iddaa-ms-h' in r.text}")
+        except Exception as e:
+            print(f"  mac sayfasi: hata {str(e)[:80]}")
+        time.sleep(1)
+
+
 def deneme():
     """Farkli istek bicimlerini dener, hangisinin 200 verdigini ve hangi gunlerin geldigini yazar."""
     oturum()
@@ -599,6 +645,7 @@ def deneme():
         print("combo:", r.status_code, " ".join(r.text.split())[:900])
     except Exception as e:
         print("combo hata", str(e)[:90])
+    morebets_deneme()
 
 
 def sayim():
