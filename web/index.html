@@ -133,7 +133,7 @@ h3.gun{margin:14px 2px 6px;font-size:13px;color:var(--soluk);font-weight:600;let
 
     <div id="bilgi" class="soluk kucuk"></div>
     <main id="liste"></main>
-    <div class="alt">Maç Takip v0.5 · ▼ oran düştü · ▲ oran yükseldi</div>
+    <div class="alt">Maç Takip v0.5.1 · ▼ oran düştü · ▲ oran yükseldi</div>
   </div>
 </div>
 
@@ -478,6 +478,8 @@ const MODAD = { acilis: 'Açılış', kapanis: 'Kapanış', sonuc: 'Sonuç' };
 const OLAYAD = { workflow_dispatch: 'elle', schedule: 'zamanlı' };
 let panelMesgul = false;
 let cekimMesaj = '';
+let taniMesgul = false;
+let taniMetin = '';
 
 function panelAc() {
   hashGecmis = true;
@@ -524,7 +526,29 @@ function panelCiz(d, c, hata) {
     '<div class="kart"><b>Son çalışmalar</b>' + (calismalar ?
       '<table class="tab" style="margin-top:6px"><thead><tr><th>Başlangıç</th><th>Tür</th><th>Durum</th></tr></thead><tbody>' + calismalar + '</tbody></table>' :
       '<div class="soluk kucuk" style="margin-top:6px">Çalışma kaydı yok</div>') + '</div>' +
+    '<div class="kart"><b>Morebets erişim testi</b> <span class="soluk kucuk">(geçici)</span>' +
+    '<div class="soluk kucuk">Render sunucusundan Maçkolik\'e erişilip erişilemediğini dener, veri yazmaz.</div>' +
+    '<div class="hizli" style="margin-top:10px"><button type="button" id="tanibtn">Testi çalıştır</button></div>' +
+    '<pre id="taniout" class="kucuk" style="white-space:pre-wrap;word-break:break-all;margin-top:8px">' + esc(taniMetin) + '</pre></div>' +
     '<button id="panelyenile" class="btn" type="button">Yenile</button>';
+}
+
+async function taniYap() {
+  if (taniMesgul) return;
+  taniMesgul = true;
+  const o = $('taniout');
+  if (o) o.textContent = 'Deneniyor, 20-40 sn sürebilir...';
+  try {
+    const d = await api('/tani/morebets');
+    taniMetin = (d.sonuc || []).map(x => x.deneme + ' · maç ' + x.mac + ' → ' + (x.kod == null ? 'bağlanamadı (' + (x.hata || '') + ')' :
+      x.kod + ', ' + x.bayt + ' bayt' + (x.pazar != null ? ', ' + x.pazar + ' pazar' : '') + (x.ornek ? ' · ' + x.ornek : ''))).join('\n');
+  } catch (e) {
+    taniMetin = 'Hata: ' + ((e && e.message) || 'bilinmeyen hata');
+  } finally {
+    taniMesgul = false;
+  }
+  const o2 = $('taniout');
+  if (o2) o2.textContent = taniMetin;
 }
 
 async function panelYukle() {
@@ -599,6 +623,7 @@ $('panelgovde').addEventListener('click', e => {
   if (!b) return;
   if (b.dataset.mod) cekimBaslat(b.dataset.mod);
   else if (b.id === 'panelyenile') panelYukle();
+  else if (b.id === 'tanibtn') taniYap();
 });
 $('detaygovde').addEventListener('click', e => {
   const b = e.target && e.target.closest ? e.target.closest('button') : null;
