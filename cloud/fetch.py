@@ -1,9 +1,9 @@
 """Bulut cekim: Mackolik program ucu -> Neon.
 Kullanim: python cloud/fetch.py acilis|kapanis|sonuc
 
-Program ucu yalniz 23 ana orani verir. Iy/Ms ve detay pazarlar (match_detail) icin
-acilis ve kapanis sonunda maclar icin morebets ucu de cagrilir (en iyi gayretle: hata olursa
-ana cekim etkilenmez). Ortam degiskenleri: MOREBETS=0 kapatir, MOREBETS_LIMIT (varsayilan 120)
+Program ucu yalniz 23 ana orani verir. Iy/Ms ve detay pazarlar (match_detail) icin morebets ucu
+GitHub sunucusundan 403 verdigi icin varsayilan olarak KAPALIDIR (Render API mac detayi acilinca
+kendisi ceker). Yine de denemek icin MOREBETS=1 ortam degiskeni gerekir; MOREBETS_LIMIT (varsayilan 120)
 calisma basina en fazla istek, MOREBETS_ARALIK (varsayilan 1.2) istekler arasi saniye."""
 import json
 import os
@@ -367,7 +367,7 @@ SQL_DETAY_ISARET = ("insert into match_detail (mac_id, detay) values (%s, '{}'::
 
 def zenginlestir(hedef, asama, yalniz_eksik):
     """Maclar icin morebets'ten Iy/Ms + detay pazarlari yazar. Hata olursa ana cekimi bozmaz."""
-    if os.environ.get("MOREBETS") == "0" or not hedef:
+    if os.environ.get("MOREBETS") != "1" or not hedef:
         return
     sayac, ilk_hata, ornek, aday, islenen = Counter(), None, None, 0, 0
     try:
