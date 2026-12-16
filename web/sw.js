@@ -1,5 +1,5 @@
 // Maç Takip servis çalışanı: önce ağ, olmazsa önbellek (çevrimdışı açılış için).
-const SURUM = 'mt-v2';
+const SURUM = 'mt-v3';
 const KABUK = ['./', 'index.html', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
