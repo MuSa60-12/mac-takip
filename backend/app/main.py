@@ -21,9 +21,11 @@ from psycopg.rows import dict_row
 try:
     from .evren import EVREN_SURUM, evren_analiz
     from .sizinti import SizintiHatasi, sizinti_temizle
+    from .storm2 import AGIRLIK, FORM_ADET, H2H_ADET, MIN_H2H, h2h_ozeti, pazar_tahmini, takim_ozeti
 except ImportError:
     from evren import EVREN_SURUM, evren_analiz
     from sizinti import SizintiHatasi, sizinti_temizle
+    from storm2 import AGIRLIK, FORM_ADET, H2H_ADET, MIN_H2H, h2h_ozeti, pazar_tahmini, takim_ozeti
 
 TR = ZoneInfo("Europe/Istanbul")
 BITIS = timedelta(minutes=120)  # baslangictan 120 dk sonra mac bitmis sayilir
@@ -342,18 +344,21 @@ ANALIZ_SAYAC = {"gun": None, "adet": 0}
 ANA_PAZAR = [
     "ms1", "msx", "ms2", "cs1x", "cs12", "csx2",
     "au15_alt", "au15_ust", "au25_alt", "au25_ust", "au35_alt", "au35_ust",
-    "kg_var", "kg_yok", "iy1", "iyx", "iy2",
+    "kg_var", "kg_yok", "iy1", "iyx", "iy2", "iyau15_alt", "iyau15_ust",
 ]
-STORM_SURUM = "Storm v1"
+STORM_SURUM = "Storm v2"
 ANALIZ_SISTEM = (
     "Sen futbol oranlarını istatistiksel olarak yorumlayan bir analistsin. "
-    "Yalnızca sana verilen sayılara dayan, sayı uydurma, verilmeyen bilgiyi (sakatlık, form, hava) bilmiyormuş gibi davran. "
+    "Yalnızca sana verilen sayılara dayan, sayı uydurma, verilmeyen bilgiyi (sakatlık, kadro, hava) bilmiyormuş gibi davran. "
     "Kesin sonuç tahmini verme, olasılık ve belirsizlik dili kullan, bahis tavsiyesi verme. "
-    "Türkçe yaz, toplam en fazla 180 kelime, şu başlıklarla (kalın yazarak): "
-    "**Özet**, **Oran hareketi**, **Geçmiş benzer maçlar**, **Dikkat**. "
+    "Türkçe yaz, toplam en fazla 230 kelime, şu başlıklarla (kalın yazarak): "
+    "**Özet**, **Oran hareketi**, **Geçmiş benzer maçlar**, **Form ve karşılaşmalar**, **Pazar özeti**, **Dikkat**. "
     "guncel_oran_asamasi 'acilis' ise kapanış oranı henüz yoktur: oran hareketi bölümünde 'henüz kapanış oranı yok' de, hareket yorumlama. "
     "Benzer maç sayısı 30'un altındaysa güvenin düşük olduğunu söyle. "
-    "Piyasanın ima ettiği olasılıkları ve benzer maçların gerçekleşme yüzdelerini karşılaştır, fark varsa belirt."
+    "Piyasanın ima ettiği olasılıkları ve benzer maçların gerçekleşme yüzdelerini karşılaştır, fark varsa belirt. "
+    "form_ev_arsiv, form_dep_arsiv ve h2h_arsiv alanlarını Form ve karşılaşmalar başlığında kısaca yorumla; alan boşsa 'veri yok' de. "
+    "pazar_tahmini varsa Pazar özeti başlığında her pazar için en_muhtemel seçeneği ve olasılığını aynen aktar, "
+    "kendi olasılık hesabını yapma, sayıları değiştirme; uyum 'düşük' ise sinyallerin ayrıştığını belirt."
 )
 SONUC_SAYIM = """
 count(*) as n,
@@ -440,6 +445,37 @@ def lig_tabani(c, lig_kodu, mac_id):
         [lig_kodu, mac_id, mac_id],
     ).fetchone()
     return yuzdeler(r)
+
+
+def takim_satirlari(c, takim_id, mac_id, adet=FORM_ADET):
+    """Takimin analiz edilen macin tarihinden ONCEKI son maclari (en yeniden eskiye).
+    Henuz bitmemis olabilecek (son 3 saat) maclar sahte 0-0 riski nedeniyle alinmaz."""
+    if takim_id is None:
+        return []
+    return c.execute(
+        "select m.ev_id, m.dep_id, m.skor_ev, m.skor_dep, m.iy_ev, m.iy_dep from matches m "
+        "where (m.ev_id = %s or m.dep_id = %s) and m.id <> %s "
+        "and m.skor_ev is not null and m.skor_dep is not null "
+        "and m.tarih < coalesce((select tarih from matches where id = %s), 'infinity'::timestamptz) "
+        "and m.tarih < now() - interval '3 hours' "
+        "order by m.tarih desc limit %s",
+        [takim_id, takim_id, mac_id, mac_id, adet],
+    ).fetchall()
+
+
+def h2h_satirlari(c, ev_id, dep_id, mac_id, adet=H2H_ADET):
+    """Iki takimin analiz edilen macin tarihinden ONCEKI karsilasmalari (iki yonlu)."""
+    if ev_id is None or dep_id is None:
+        return []
+    return c.execute(
+        "select m.ev_id, m.dep_id, m.skor_ev, m.skor_dep, m.iy_ev, m.iy_dep from matches m "
+        "where ((m.ev_id = %s and m.dep_id = %s) or (m.ev_id = %s and m.dep_id = %s)) and m.id <> %s "
+        "and m.skor_ev is not null and m.skor_dep is not null "
+        "and m.tarih < coalesce((select tarih from matches where id = %s), 'infinity'::timestamptz) "
+        "and m.tarih < now() - interval '3 hours' "
+        "order by m.tarih desc limit %s",
+        [ev_id, dep_id, dep_id, ev_id, mac_id, mac_id, adet],
+    ).fetchall()
 
 
 def hata_mesaji(e):
@@ -622,10 +658,54 @@ def storm_metin(b):
         )
     bol.append("**Geçmiş benzer maçlar**\n" + "\n".join(gecmis))
 
+    # --- Form ve karşılaşmalar
+    fe, fd, h2h = b.get("form_ev_arsiv"), b.get("form_dep_arsiv"), b.get("h2h_arsiv")
+    if fe or fd or h2h:
+        fs = []
+        for ad, f in ((ev, fe), (dep, fd)):
+            if f:
+                fs.append(
+                    f"{ad} son {f['mac_sayisi']} maç: {f['galibiyet']}G {f['beraberlik']}B {f['maglubiyet']}M, "
+                    f"maç başı {tr_sayi(f['atilan_ort'], 2)} attı, {tr_sayi(f['yenilen_ort'], 2)} yedi; "
+                    f"2,5 üst %{tr_sayi(f['ust25_yuzde'])}, KG var %{tr_sayi(f['kg_var_yuzde'])}; son 5: {f['son5']}."
+                )
+            else:
+                fs.append(f"{ad} için arşivde önceki maç bulunamadı.")
+        if h2h:
+            az = f" (örnek az, ağırlığı düşük)" if h2h["mac_sayisi"] < MIN_H2H else ""
+            fs.append(
+                f"Aralarındaki son {h2h['mac_sayisi']} maç{az}: {ev} {h2h['ev_galibiyet']} galibiyet, "
+                f"{h2h['beraberlik']} beraberlik, {dep} {h2h['dep_galibiyet']} galibiyet; "
+                f"maç başı {tr_sayi(h2h['gol_ortalamasi'], 2)} gol, 2,5 üst %{tr_sayi(h2h['ust25_yuzde'])}."
+            )
+        else:
+            fs.append("Arşivde aralarında önceki karşılaşma yok.")
+        bol.append("**Form ve karşılaşmalar**\n" + "\n".join(fs))
+
+    # --- Pazar bazında en muhtemel sonuçlar
+    pazarlar = b.get("pazar_tahmini") or []
+    if pazarlar:
+        ad_haritasi = {"piyasa": "piyasa", "benzer": "benzer maçlar", "form": "form", "h2h": "H2H"}
+        satirlar = []
+        for p in pazarlar:
+            sinyal = ", ".join(f"{ad_haritasi.get(k, k)} %{tr_sayi(v)}" for k, v in p["sinyaller"].items())
+            satirlar.append(
+                f"{p['pazar']}: {p['en_muhtemel']} %{tr_sayi(p['olasilik'])} ({sinyal}); sinyal uyumu {p['uyum']}."
+            )
+        satirlar.append(
+            "Olasılıklar sabit ağırlıklı bir karışımdır "
+            f"(piyasa %{round(100 * AGIRLIK['piyasa'])}, benzer maçlar %{round(100 * AGIRLIK['benzer'])}, "
+            f"form %{round(100 * AGIRLIK['form'])}, H2H %{round(100 * AGIRLIK['h2h'])}; eksik sinyalde yeniden dağıtılır)."
+        )
+        bol.append("**Pazar bazında en muhtemel sonuçlar**\n" + "\n".join(satirlar))
+
     # --- Dikkat
     n = benzer["mac_sayisi"] if benzer else 0
     dikkat = [f"Örneklem {n} maç, güven {guven_etiketi(n)}." if benzer else "Örneklem yok, güven düşük."]
-    dikkat.append("Kadro, sakatlık ve form bilgisi yok; bu istatistiksel bir özettir, kesin tahmin değildir.")
+    if fe or fd or h2h:
+        dikkat.append("Kadro ve sakatlık bilgisi yok; bu istatistiksel bir özettir, kesin tahmin değildir.")
+    else:
+        dikkat.append("Kadro, sakatlık ve form bilgisi yok; bu istatistiksel bir özettir, kesin tahmin değildir.")
     bol.append("**Dikkat**\n" + " ".join(dikkat))
     return "\n\n".join(bol)
 
@@ -667,6 +747,16 @@ def analiz(
         ek = c.execute(EK, [mac_id]).fetchone() or {}
         benzer = benzer_istatistik(c, mac_id, guncel)
         taban = lig_tabani(c, r["lig_kodu"], mac_id)
+        kimlik, form_ev_s, form_dep_s, h2h_s = {}, [], [], []
+        try:
+            kimlik = c.execute("select ev_id, dep_id from matches where id = %s", [mac_id]).fetchone() or {}
+            form_ev_s = takim_satirlari(c, kimlik.get("ev_id"), mac_id)
+            form_dep_s = takim_satirlari(c, kimlik.get("dep_id"), mac_id)
+            h2h_s = h2h_satirlari(c, kimlik.get("ev_id"), kimlik.get("dep_id"), mac_id)
+        except Exception as e:  # form/H2H alinamazsa analiz yine de calissin
+            c.rollback()
+            print("storm v2 form/h2h sorgu hatasi:", type(e).__name__, str(e)[:200])
+            kimlik, form_ev_s, form_dep_s, h2h_s = {}, [], [], []
 
     kapanis_var = bool(r["kapanis"])
     hareket = {
@@ -688,7 +778,15 @@ def analiz(
         "ima_edilen_olasilik_yuzde": olasilik(guncel["ms1"], guncel["msx"], guncel["ms2"]),
         "benzer_maclar_arsiv": benzer,
         "lig_tabani_arsiv": taban,
+        "form_ev_arsiv": takim_ozeti(form_ev_s, kimlik.get("ev_id")),
+        "form_dep_arsiv": takim_ozeti(form_dep_s, kimlik.get("dep_id")),
+        "h2h_arsiv": h2h_ozeti(h2h_s, kimlik.get("ev_id")),
     }
+    try:
+        baglam["pazar_tahmini"] = pazar_tahmini(baglam)
+    except Exception as e:
+        print("storm v2 pazar_tahmini hatasi:", type(e).__name__, str(e)[:200])
+        baglam["pazar_tahmini"] = []
     if not kapanis_var:
         baglam["not"] = "Kapanış oranı henüz yok; eldeki oranlar açılış oranlarıdır, oran hareketi hesaplanamaz."
     baglam, _ = sizinti_temizle(baglam)
@@ -718,7 +816,7 @@ def analiz(
 
 @app.get("/mac/{mac_id}/evren", dependencies=[Depends(yetki)])
 def evren_uc(mac_id: int, yenile: bool = False):
-    """EVREN coklu-motor (Storm + Gemini + DeepSeek + Grok) analiz uc noktasi."""
+    """EVREN coklu-motor (Storm + Gemini) analiz uc noktasi."""
     return analiz(mac_id=mac_id, yenile=yenile, motor="evren")
 
 

@@ -2,8 +2,16 @@
 from copy import deepcopy
 from typing import Any, Dict, List, Tuple
 
-# Gecmis arsiv ozet istatistikleri hedef macin sonucu degildir; icerikleri korunur.
-KORUNAN_OZET_ALANLARI = {"benzer_maclar_arsiv", "lig_tabani_arsiv"}
+# Gecmis (maç oncesi) arsiv ozet istatistikleri ve bunlardan turetilen pazar tahmini
+# hedef macin sonucu degildir; icerikleri korunur.
+KORUNAN_OZET_ALANLARI = {
+    "benzer_maclar_arsiv",
+    "lig_tabani_arsiv",
+    "form_ev_arsiv",
+    "form_dep_arsiv",
+    "h2h_arsiv",
+    "pazar_tahmini",
+}
 
 # Hedef maca ait skor, sonuc ve tamamlanma durumu alanlari (kucuk harf).
 SIZINTI_ANAHTARLARI = {
