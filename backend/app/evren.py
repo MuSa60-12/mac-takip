@@ -1,23 +1,21 @@
-"""EVREN orkestratoru: Storm, Gemini, DeepSeek ve Grok analizlerini birlestirir."""
+"""EVREN orkestratoru: Storm ve Gemini analizlerini birlestirir (ucretsiz katmanlar)."""
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional
 
 try:
-    from .saglayicilar import SaglayiciYaniti, deepseek_cagir, gemini_cagir, grok_cagir
+    from .saglayicilar import SaglayiciYaniti, gemini_cagir
     from .sizinti import sizinti_kontrol
 except ImportError:
-    from saglayicilar import SaglayiciYaniti, deepseek_cagir, gemini_cagir, grok_cagir
+    from saglayicilar import SaglayiciYaniti, gemini_cagir
     from sizinti import sizinti_kontrol
 
 EVREN_SURUM = "EVREN v1"
-MOTOR_ADLARI = {"gemini": "Gemini", "deepseek": "DeepSeek", "grok": "Grok"}
+MOTOR_ADLARI = {"gemini": "Gemini"}
 
 
 def _varsayilan_saglayicilar() -> Dict[str, Callable[[Dict[str, Any]], SaglayiciYaniti]]:
     return {
         "gemini": gemini_cagir,
-        "deepseek": deepseek_cagir,
-        "grok": grok_cagir,
     }
 
 
@@ -28,9 +26,9 @@ def evren_analiz(
     saglayicilar: Optional[Dict[str, Callable[[Dict[str, Any]], SaglayiciYaniti]]] = None,
     kati_sizinti: bool = False,
 ) -> Dict[str, Any]:
-    """Sizinti kontrolunden gecirilmis baglam uzerinde Storm + Gemini/DeepSeek/Grok calistirir.
+    """Sizinti kontrolunden gecirilmis baglam uzerinde Storm + Gemini calistirir.
 
-    Dis saglayicilarin tumu anahtarsizsa veya hata verirse guvenli sekilde Storm tabanli
+    Dis saglayicilarin tumu (su an yalnizca Gemini) anahtarsizsa veya hata verirse guvenli sekilde Storm tabanli
     fallback analizi uretir.
     """
     temiz_baglam, temizlenen = sizinti_kontrol(baglam, engelle=kati_sizinti)

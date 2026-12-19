@@ -1,6 +1,6 @@
-"""Dis yapay zeka saglayici istemcileri (Gemini, DeepSeek, Grok).
+"""Dis yapay zeka saglayici istemcisi (Gemini; ucretsiz).
 
-Her saglayici ortam degiskeninden API anahtarini okur; anahtar eksikse,
+Saglayici ortam degiskeninden API anahtarini okur; anahtar eksikse,
 zaman asimi yasaniyorsa veya uzak API hata donerse istisna firlatmak yerine
 guvenli fallback yanit nesnesi dondurur.
 """
@@ -119,54 +119,6 @@ def _guvenli_fallback(
     )
 
 
-def _openai_uyumlu_cagir(
-    *,
-    saglayici: str,
-    env_anahtar: str,
-    url: str,
-    model: str,
-    baglam: Dict[str, Any],
-    sistem: str,
-    timeout: Optional[float],
-    fallback_metin: str,
-    post_fn: Callable[[str, Dict[str, str], Dict[str, Any], float], Dict[str, Any]],
-) -> SaglayiciYaniti:
-    t0 = time.monotonic()
-    anahtar = os.environ.get(env_anahtar, "").strip()
-    if not anahtar:
-        return _guvenli_fallback(saglayici, model, f"{env_anahtar} tanimli degil", t0, fallback_metin)
-
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": sistem},
-            {"role": "user", "content": kullanici_istemi_olustur(baglam)},
-        ],
-        "max_tokens": VARSAYILAN_MAX_TOKEN,
-        "temperature": 0.2,
-    }
-    headers = {"Authorization": f"Bearer {anahtar}"}
-    sure = timeout if timeout is not None else _zaman_asimi()
-    try:
-        veri = post_fn(url, headers, payload, sure)
-        secenekler = veri.get("choices") or []
-        icerik = ((secenekler[0] if secenekler else {}).get("message") or {}).get("content") or ""
-        metin = str(icerik).strip()
-        if not metin:
-            return _guvenli_fallback(saglayici, model, "bos yanit", t0, fallback_metin)
-        return SaglayiciYaniti(
-            saglayici=saglayici,
-            model=model,
-            basarili=True,
-            metin=metin,
-            sure_ms=int((time.monotonic() - t0) * 1000),
-        )
-    except (TimeoutError, OSError) as e:
-        return _guvenli_fallback(saglayici, model, f"zaman asimi/ag hatasi ({type(e).__name__})", t0, fallback_metin)
-    except Exception as e:
-        return _guvenli_fallback(saglayici, model, f"{type(e).__name__}: {e}", t0, fallback_metin)
-
-
 def gemini_cagir(
     baglam: Dict[str, Any],
     *,
@@ -208,51 +160,3 @@ def gemini_cagir(
         return _guvenli_fallback("gemini", model_adi, f"zaman asimi/ag hatasi ({type(e).__name__})", t0, fallback_metin)
     except Exception as e:
         return _guvenli_fallback("gemini", model_adi, f"{type(e).__name__}: {e}", t0, fallback_metin)
-
-
-def deepseek_cagir(
-    baglam: Dict[str, Any],
-    *,
-    sistem: str = ANALIZ_SISTEM_TALIMATI,
-    model: Optional[str] = None,
-    timeout: Optional[float] = None,
-    fallback_metin: str = "",
-    post_fn: Callable[[str, Dict[str, str], Dict[str, Any], float], Dict[str, Any]] = post_json,
-) -> SaglayiciYaniti:
-    model_adi = model or os.environ.get("DEEPSEEK_MODEL") or "deepseek-chat"
-    url = os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com/v1/chat/completions"
-    return _openai_uyumlu_cagir(
-        saglayici="deepseek",
-        env_anahtar="DEEPSEEK_API_KEY",
-        url=url,
-        model=model_adi,
-        baglam=baglam,
-        sistem=sistem,
-        timeout=timeout,
-        fallback_metin=fallback_metin,
-        post_fn=post_fn,
-    )
-
-
-def grok_cagir(
-    baglam: Dict[str, Any],
-    *,
-    sistem: str = ANALIZ_SISTEM_TALIMATI,
-    model: Optional[str] = None,
-    timeout: Optional[float] = None,
-    fallback_metin: str = "",
-    post_fn: Callable[[str, Dict[str, str], Dict[str, Any], float], Dict[str, Any]] = post_json,
-) -> SaglayiciYaniti:
-    model_adi = model or os.environ.get("GROK_MODEL") or "grok-3-mini"
-    url = os.environ.get("GROK_BASE_URL") or "https://api.x.ai/v1/chat/completions"
-    return _openai_uyumlu_cagir(
-        saglayici="grok",
-        env_anahtar="GROK_API_KEY",
-        url=url,
-        model=model_adi,
-        baglam=baglam,
-        sistem=sistem,
-        timeout=timeout,
-        fallback_metin=fallback_metin,
-        post_fn=post_fn,
-    )
