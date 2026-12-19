@@ -18,6 +18,13 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 
+try:
+    from .evren import EVREN_SURUM, evren_analiz
+    from .sizinti import SizintiHatasi, sizinti_temizle
+except ImportError:
+    from evren import EVREN_SURUM, evren_analiz
+    from sizinti import SizintiHatasi, sizinti_temizle
+
 TR = ZoneInfo("Europe/Istanbul")
 BITIS = timedelta(minutes=120)  # baslangictan 120 dk sonra mac bitmis sayilir
 ODDS = [
@@ -403,11 +410,12 @@ def benzer_istatistik(c, mac_id, oran):
 
     sonuc = None
     for bant in (0.05, 0.10):
-        par = [mac_id] + aralik(ms1, bant) + aralik(msx, bant) + aralik(ms2, bant)
+        par = [mac_id, mac_id] + aralik(ms1, bant) + aralik(msx, bant) + aralik(ms2, bant)
         r = c.execute(
             "select " + SONUC_SAYIM + " from odds_snapshots r "
             "join matches m on m.id = r.mac_id "
             "where r.asama = 'arsiv' and m.id <> %s "
+            "and m.tarih < coalesce((select tarih from matches where id = %s), 'infinity'::timestamptz) "
             "and m.skor_ev is not null and m.skor_dep is not null "
             "and r.ms1 between %s and %s and r.msx between %s and %s "
             "and r.ms2 between %s and %s",
@@ -427,8 +435,9 @@ def lig_tabani(c, lig_kodu, mac_id):
     r = c.execute(
         "select " + SONUC_SAYIM + " from matches m "
         "where m.lig_kodu = %s and m.id <> %s "
+        "and m.tarih < coalesce((select tarih from matches where id = %s), 'infinity'::timestamptz) "
         "and m.skor_ev is not null and m.skor_dep is not null",
-        [lig_kodu, mac_id],
+        [lig_kodu, mac_id, mac_id],
     ).fetchone()
     return yuzdeler(r)
 
@@ -629,11 +638,15 @@ def oran_ozeti(d):
 def analiz(
     mac_id: int,
     yenile: bool = False,
-    motor: str = Query("gemini", pattern="^(gemini|storm)$"),
+    motor: str = Query("gemini", pattern="^(gemini|storm|evren)$"),
 ):
     """Maci arsiv istatistikleriyle yorumlar. motor=storm: ucretsiz kendi motorumuz,
-    motor=gemini: Gemini yapay zeka yorumu (kota sinirli)."""
-    model_adi = STORM_SURUM if motor == "storm" else ANALIZ_MODEL
+    motor=gemini: Gemini yapay zeka yorumu (kota sinirli), motor=evren: coklu motor orkestrasyonu."""
+    model_adi = (
+        STORM_SURUM if motor == "storm"
+        else EVREN_SURUM if motor == "evren"
+        else ANALIZ_MODEL
+    )
     with db() as c:
         r = c.execute(SECIM + " where m.id = %s", [mac_id]).fetchone()
         if not r:
@@ -678,9 +691,16 @@ def analiz(
     }
     if not kapanis_var:
         baglam["not"] = "Kapanış oranı henüz yok; eldeki oranlar açılış oranlarıdır, oran hareketi hesaplanamaz."
+    baglam, _ = sizinti_temizle(baglam)
 
     if motor == "storm":
         metin = storm_metin(baglam)
+        sonuc = {"metin": metin, "model": model_adi, "motor": motor, "onbellek": False}
+    elif motor == "evren":
+        try:
+            sonuc = evren_analiz(baglam, storm_metin)
+        except SizintiHatasi as e:
+            raise HTTPException(422, str(e))
     else:
         bugun = datetime.now(TR).date().isoformat()
         if ANALIZ_SAYAC["gun"] != bugun:
@@ -689,11 +709,17 @@ def analiz(
             raise HTTPException(429, f"günlük Gemini analiz sınırı doldu ({ANALIZ_LIMIT}); Storm'u dene")
         metin = gemini_metin(baglam)
         ANALIZ_SAYAC["adet"] += 1
-    sonuc = {"metin": metin, "model": model_adi, "motor": motor, "onbellek": False}
+        sonuc = {"metin": metin, "model": model_adi, "motor": motor, "onbellek": False}
     ANALIZ_ONBELLEK[anahtar] = sonuc
     while len(ANALIZ_ONBELLEK) > 300:
         ANALIZ_ONBELLEK.popitem(last=False)
     return sonuc
+
+
+@app.get("/mac/{mac_id}/evren", dependencies=[Depends(yetki)])
+def evren_uc(mac_id: int, yenile: bool = False):
+    """EVREN coklu-motor (Storm + Gemini + DeepSeek + Grok) analiz uc noktasi."""
+    return analiz(mac_id=mac_id, yenile=yenile, motor="evren")
 
 
 # ---------------------------------------------------------------- bulten cekme paneli
