@@ -1,4 +1,4 @@
-"""mac-takip API v0.5.2: Neon'daki mac ve oranlari sunar, Storm (ucretsiz) ve Gemini analiz motorlari, bulten cekme tetigi."""
+"""mac-takip API v0.5.3: Neon'daki mac ve oranlari sunar, Storm (ucretsiz) ve Gemini analiz motorlari, bulten cekme tetigi."""
 import http.cookiejar
 import json
 import os
@@ -14,18 +14,9 @@ from typing import List, Optional
 from zoneinfo import ZoneInfo
 
 import psycopg
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
-
-try:
-    from .evren import EVREN_SURUM, evren_analiz
-    from .sizinti import SizintiHatasi, sizinti_temizle
-    from .storm2 import AGIRLIK, FORM_ADET, H2H_ADET, MIN_H2H, h2h_ozeti, pazar_tahmini, takim_ozeti
-except ImportError:
-    from evren import EVREN_SURUM, evren_analiz
-    from sizinti import SizintiHatasi, sizinti_temizle
-    from storm2 import AGIRLIK, FORM_ADET, H2H_ADET, MIN_H2H, h2h_ozeti, pazar_tahmini, takim_ozeti
 
 TR = ZoneInfo("Europe/Istanbul")
 BITIS = timedelta(minutes=120)  # baslangictan 120 dk sonra mac bitmis sayilir
@@ -48,7 +39,7 @@ def kolon(asama, alan):
     return f"(case when r.mac_id is not null then r.{alan} else k.{alan} end)"
 
 
-app = FastAPI(title="mac-takip api", version="0.5.2")
+app = FastAPI(title="mac-takip api", version="0.5.3")
 origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -344,21 +335,18 @@ ANALIZ_SAYAC = {"gun": None, "adet": 0}
 ANA_PAZAR = [
     "ms1", "msx", "ms2", "cs1x", "cs12", "csx2",
     "au15_alt", "au15_ust", "au25_alt", "au25_ust", "au35_alt", "au35_ust",
-    "kg_var", "kg_yok", "iy1", "iyx", "iy2", "iyau15_alt", "iyau15_ust",
+    "kg_var", "kg_yok", "iy1", "iyx", "iy2",
 ]
-STORM_SURUM = "Storm v2"
+STORM_SURUM = "Storm v1"
 ANALIZ_SISTEM = (
     "Sen futbol oranlarını istatistiksel olarak yorumlayan bir analistsin. "
-    "Yalnızca sana verilen sayılara dayan, sayı uydurma, verilmeyen bilgiyi (sakatlık, kadro, hava) bilmiyormuş gibi davran. "
+    "Yalnızca sana verilen sayılara dayan, sayı uydurma, verilmeyen bilgiyi (sakatlık, form, hava) bilmiyormuş gibi davran. "
     "Kesin sonuç tahmini verme, olasılık ve belirsizlik dili kullan, bahis tavsiyesi verme. "
-    "Türkçe yaz, toplam en fazla 230 kelime, şu başlıklarla (kalın yazarak): "
-    "**Özet**, **Oran hareketi**, **Geçmiş benzer maçlar**, **Form ve karşılaşmalar**, **Pazar özeti**, **Dikkat**. "
+    "Türkçe yaz, toplam en fazla 180 kelime, şu başlıklarla (kalın yazarak): "
+    "**Özet**, **Oran hareketi**, **Geçmiş benzer maçlar**, **Dikkat**. "
     "guncel_oran_asamasi 'acilis' ise kapanış oranı henüz yoktur: oran hareketi bölümünde 'henüz kapanış oranı yok' de, hareket yorumlama. "
     "Benzer maç sayısı 30'un altındaysa güvenin düşük olduğunu söyle. "
-    "Piyasanın ima ettiği olasılıkları ve benzer maçların gerçekleşme yüzdelerini karşılaştır, fark varsa belirt. "
-    "form_ev_arsiv, form_dep_arsiv ve h2h_arsiv alanlarını Form ve karşılaşmalar başlığında kısaca yorumla; alan boşsa 'veri yok' de. "
-    "pazar_tahmini varsa Pazar özeti başlığında her pazar için en_muhtemel seçeneği ve olasılığını aynen aktar, "
-    "kendi olasılık hesabını yapma, sayıları değiştirme; uyum 'düşük' ise sinyallerin ayrıştığını belirt."
+    "Piyasanın ima ettiği olasılıkları ve benzer maçların gerçekleşme yüzdelerini karşılaştır, fark varsa belirt."
 )
 SONUC_SAYIM = """
 count(*) as n,
@@ -415,12 +403,11 @@ def benzer_istatistik(c, mac_id, oran):
 
     sonuc = None
     for bant in (0.05, 0.10):
-        par = [mac_id, mac_id] + aralik(ms1, bant) + aralik(msx, bant) + aralik(ms2, bant)
+        par = [mac_id] + aralik(ms1, bant) + aralik(msx, bant) + aralik(ms2, bant)
         r = c.execute(
             "select " + SONUC_SAYIM + " from odds_snapshots r "
             "join matches m on m.id = r.mac_id "
             "where r.asama = 'arsiv' and m.id <> %s "
-            "and m.tarih < coalesce((select tarih from matches where id = %s), 'infinity'::timestamptz) "
             "and m.skor_ev is not null and m.skor_dep is not null "
             "and r.ms1 between %s and %s and r.msx between %s and %s "
             "and r.ms2 between %s and %s",
@@ -440,42 +427,10 @@ def lig_tabani(c, lig_kodu, mac_id):
     r = c.execute(
         "select " + SONUC_SAYIM + " from matches m "
         "where m.lig_kodu = %s and m.id <> %s "
-        "and m.tarih < coalesce((select tarih from matches where id = %s), 'infinity'::timestamptz) "
         "and m.skor_ev is not null and m.skor_dep is not null",
-        [lig_kodu, mac_id, mac_id],
+        [lig_kodu, mac_id],
     ).fetchone()
     return yuzdeler(r)
-
-
-def takim_satirlari(c, takim_id, mac_id, adet=FORM_ADET):
-    """Takimin analiz edilen macin tarihinden ONCEKI son maclari (en yeniden eskiye).
-    Henuz bitmemis olabilecek (son 3 saat) maclar sahte 0-0 riski nedeniyle alinmaz."""
-    if takim_id is None:
-        return []
-    return c.execute(
-        "select m.ev_id, m.dep_id, m.skor_ev, m.skor_dep, m.iy_ev, m.iy_dep from matches m "
-        "where (m.ev_id = %s or m.dep_id = %s) and m.id <> %s "
-        "and m.skor_ev is not null and m.skor_dep is not null "
-        "and m.tarih < coalesce((select tarih from matches where id = %s), 'infinity'::timestamptz) "
-        "and m.tarih < now() - interval '3 hours' "
-        "order by m.tarih desc limit %s",
-        [takim_id, takim_id, mac_id, mac_id, adet],
-    ).fetchall()
-
-
-def h2h_satirlari(c, ev_id, dep_id, mac_id, adet=H2H_ADET):
-    """Iki takimin analiz edilen macin tarihinden ONCEKI karsilasmalari (iki yonlu)."""
-    if ev_id is None or dep_id is None:
-        return []
-    return c.execute(
-        "select m.ev_id, m.dep_id, m.skor_ev, m.skor_dep, m.iy_ev, m.iy_dep from matches m "
-        "where ((m.ev_id = %s and m.dep_id = %s) or (m.ev_id = %s and m.dep_id = %s)) and m.id <> %s "
-        "and m.skor_ev is not null and m.skor_dep is not null "
-        "and m.tarih < coalesce((select tarih from matches where id = %s), 'infinity'::timestamptz) "
-        "and m.tarih < now() - interval '3 hours' "
-        "order by m.tarih desc limit %s",
-        [ev_id, dep_id, dep_id, ev_id, mac_id, mac_id, adet],
-    ).fetchall()
 
 
 def hata_mesaji(e):
@@ -658,54 +613,10 @@ def storm_metin(b):
         )
     bol.append("**Geçmiş benzer maçlar**\n" + "\n".join(gecmis))
 
-    # --- Form ve karşılaşmalar
-    fe, fd, h2h = b.get("form_ev_arsiv"), b.get("form_dep_arsiv"), b.get("h2h_arsiv")
-    if fe or fd or h2h:
-        fs = []
-        for ad, f in ((ev, fe), (dep, fd)):
-            if f:
-                fs.append(
-                    f"{ad} son {f['mac_sayisi']} maç: {f['galibiyet']}G {f['beraberlik']}B {f['maglubiyet']}M, "
-                    f"maç başı {tr_sayi(f['atilan_ort'], 2)} attı, {tr_sayi(f['yenilen_ort'], 2)} yedi; "
-                    f"2,5 üst %{tr_sayi(f['ust25_yuzde'])}, KG var %{tr_sayi(f['kg_var_yuzde'])}; son 5: {f['son5']}."
-                )
-            else:
-                fs.append(f"{ad} için arşivde önceki maç bulunamadı.")
-        if h2h:
-            az = f" (örnek az, ağırlığı düşük)" if h2h["mac_sayisi"] < MIN_H2H else ""
-            fs.append(
-                f"Aralarındaki son {h2h['mac_sayisi']} maç{az}: {ev} {h2h['ev_galibiyet']} galibiyet, "
-                f"{h2h['beraberlik']} beraberlik, {dep} {h2h['dep_galibiyet']} galibiyet; "
-                f"maç başı {tr_sayi(h2h['gol_ortalamasi'], 2)} gol, 2,5 üst %{tr_sayi(h2h['ust25_yuzde'])}."
-            )
-        else:
-            fs.append("Arşivde aralarında önceki karşılaşma yok.")
-        bol.append("**Form ve karşılaşmalar**\n" + "\n".join(fs))
-
-    # --- Pazar bazında en muhtemel sonuçlar
-    pazarlar = b.get("pazar_tahmini") or []
-    if pazarlar:
-        ad_haritasi = {"piyasa": "piyasa", "benzer": "benzer maçlar", "form": "form", "h2h": "H2H"}
-        satirlar = []
-        for p in pazarlar:
-            sinyal = ", ".join(f"{ad_haritasi.get(k, k)} %{tr_sayi(v)}" for k, v in p["sinyaller"].items())
-            satirlar.append(
-                f"{p['pazar']}: {p['en_muhtemel']} %{tr_sayi(p['olasilik'])} ({sinyal}); sinyal uyumu {p['uyum']}."
-            )
-        satirlar.append(
-            "Olasılıklar sabit ağırlıklı bir karışımdır "
-            f"(piyasa %{round(100 * AGIRLIK['piyasa'])}, benzer maçlar %{round(100 * AGIRLIK['benzer'])}, "
-            f"form %{round(100 * AGIRLIK['form'])}, H2H %{round(100 * AGIRLIK['h2h'])}; eksik sinyalde yeniden dağıtılır)."
-        )
-        bol.append("**Pazar bazında en muhtemel sonuçlar**\n" + "\n".join(satirlar))
-
     # --- Dikkat
     n = benzer["mac_sayisi"] if benzer else 0
     dikkat = [f"Örneklem {n} maç, güven {guven_etiketi(n)}." if benzer else "Örneklem yok, güven düşük."]
-    if fe or fd or h2h:
-        dikkat.append("Kadro ve sakatlık bilgisi yok; bu istatistiksel bir özettir, kesin tahmin değildir.")
-    else:
-        dikkat.append("Kadro, sakatlık ve form bilgisi yok; bu istatistiksel bir özettir, kesin tahmin değildir.")
+    dikkat.append("Kadro, sakatlık ve form bilgisi yok; bu istatistiksel bir özettir, kesin tahmin değildir.")
     bol.append("**Dikkat**\n" + " ".join(dikkat))
     return "\n\n".join(bol)
 
@@ -718,15 +629,11 @@ def oran_ozeti(d):
 def analiz(
     mac_id: int,
     yenile: bool = False,
-    motor: str = Query("gemini", pattern="^(gemini|storm|evren)$"),
+    motor: str = Query("gemini", pattern="^(gemini|storm)$"),
 ):
     """Maci arsiv istatistikleriyle yorumlar. motor=storm: ucretsiz kendi motorumuz,
-    motor=gemini: Gemini yapay zeka yorumu (kota sinirli), motor=evren: coklu motor orkestrasyonu."""
-    model_adi = (
-        STORM_SURUM if motor == "storm"
-        else EVREN_SURUM if motor == "evren"
-        else ANALIZ_MODEL
-    )
+    motor=gemini: Gemini yapay zeka yorumu (kota sinirli)."""
+    model_adi = STORM_SURUM if motor == "storm" else ANALIZ_MODEL
     with db() as c:
         r = c.execute(SECIM + " where m.id = %s", [mac_id]).fetchone()
         if not r:
@@ -747,16 +654,6 @@ def analiz(
         ek = c.execute(EK, [mac_id]).fetchone() or {}
         benzer = benzer_istatistik(c, mac_id, guncel)
         taban = lig_tabani(c, r["lig_kodu"], mac_id)
-        kimlik, form_ev_s, form_dep_s, h2h_s = {}, [], [], []
-        try:
-            kimlik = c.execute("select ev_id, dep_id from matches where id = %s", [mac_id]).fetchone() or {}
-            form_ev_s = takim_satirlari(c, kimlik.get("ev_id"), mac_id)
-            form_dep_s = takim_satirlari(c, kimlik.get("dep_id"), mac_id)
-            h2h_s = h2h_satirlari(c, kimlik.get("ev_id"), kimlik.get("dep_id"), mac_id)
-        except Exception as e:  # form/H2H alinamazsa analiz yine de calissin
-            c.rollback()
-            print("storm v2 form/h2h sorgu hatasi:", type(e).__name__, str(e)[:200])
-            kimlik, form_ev_s, form_dep_s, h2h_s = {}, [], [], []
 
     kapanis_var = bool(r["kapanis"])
     hareket = {
@@ -778,27 +675,12 @@ def analiz(
         "ima_edilen_olasilik_yuzde": olasilik(guncel["ms1"], guncel["msx"], guncel["ms2"]),
         "benzer_maclar_arsiv": benzer,
         "lig_tabani_arsiv": taban,
-        "form_ev_arsiv": takim_ozeti(form_ev_s, kimlik.get("ev_id")),
-        "form_dep_arsiv": takim_ozeti(form_dep_s, kimlik.get("dep_id")),
-        "h2h_arsiv": h2h_ozeti(h2h_s, kimlik.get("ev_id")),
     }
-    try:
-        baglam["pazar_tahmini"] = pazar_tahmini(baglam)
-    except Exception as e:
-        print("storm v2 pazar_tahmini hatasi:", type(e).__name__, str(e)[:200])
-        baglam["pazar_tahmini"] = []
     if not kapanis_var:
         baglam["not"] = "Kapanış oranı henüz yok; eldeki oranlar açılış oranlarıdır, oran hareketi hesaplanamaz."
-    baglam, _ = sizinti_temizle(baglam)
 
     if motor == "storm":
         metin = storm_metin(baglam)
-        sonuc = {"metin": metin, "model": model_adi, "motor": motor, "onbellek": False}
-    elif motor == "evren":
-        try:
-            sonuc = evren_analiz(baglam, storm_metin)
-        except SizintiHatasi as e:
-            raise HTTPException(422, str(e))
     else:
         bugun = datetime.now(TR).date().isoformat()
         if ANALIZ_SAYAC["gun"] != bugun:
@@ -807,17 +689,11 @@ def analiz(
             raise HTTPException(429, f"günlük Gemini analiz sınırı doldu ({ANALIZ_LIMIT}); Storm'u dene")
         metin = gemini_metin(baglam)
         ANALIZ_SAYAC["adet"] += 1
-        sonuc = {"metin": metin, "model": model_adi, "motor": motor, "onbellek": False}
+    sonuc = {"metin": metin, "model": model_adi, "motor": motor, "onbellek": False}
     ANALIZ_ONBELLEK[anahtar] = sonuc
     while len(ANALIZ_ONBELLEK) > 300:
         ANALIZ_ONBELLEK.popitem(last=False)
     return sonuc
-
-
-@app.get("/mac/{mac_id}/evren", dependencies=[Depends(yetki)])
-def evren_uc(mac_id: int, yenile: bool = False):
-    """EVREN coklu-motor (Storm + Gemini) analiz uc noktasi."""
-    return analiz(mac_id=mac_id, yenile=yenile, motor="evren")
 
 
 # ---------------------------------------------------------------- bulten cekme paneli
@@ -939,6 +815,8 @@ MB_BASLIK = {
 }
 SON_MB = {}        # mac id -> son deneme zamani (ayni maci 10 dk icinde tekrar cekme)
 MB_ENGEL = [0.0]   # 403/429 gelirse bu zamana kadar Mackolik'e istek atma
+SON_YOK = {}       # mac id -> Iy/Ms bulunamayan son deneme zamani (3 saat tekrar deneme)
+SON_SONUC = {}     # mac id -> son denemede bulunan Iy/Ms sutun sayisi
 
 
 def js_literal(raw):
@@ -1055,8 +933,9 @@ SQL_DETAY_ISARET = ("insert into match_detail (mac_id, detay) values (%s, '{}'::
                     "on conflict (mac_id) do nothing")
 
 
-def morebets_tazele(c, r):
+def morebets_tazele(c, r, iyms_ara=True):
     """Arsiv kaydi olmayan (bot) macta Iy/Ms veya detay eksikse Mackolik'ten ceker, Neon'a yazar.
+    iyms_ara: hicbir asamada Iy/Ms yoksa detay olsa bile yeniden dener (pazar mac yaklasinca acilabilir).
     Degisiklik yapildiysa True doner. Hata olursa cagiran yakalar."""
     if os.environ.get("MOREBETS_API") == "0":
         return False
@@ -1070,8 +949,11 @@ def morebets_tazele(c, r):
         return False
     d = c.execute("select detay from match_detail where mac_id = %s", [mac_id]).fetchone()
     kapanis_eksik = "kapanis" in var and not var["kapanis"]
-    if d is not None and not kapanis_eksik:
+    iyms_yok = iyms_ara and not any(var.values())
+    if d is not None and not kapanis_eksik and not iyms_yok:
         return False
+    if d is not None and not kapanis_eksik and simdi - SON_YOK.get(mac_id, 0) < 10800:
+        return False   # bu macta Iy/Ms daha once bulunamadi, 3 saat sonra yeniden dene
     SON_MB[mac_id] = simdi
     try:
         metin = morebets_getir(mac_id)
@@ -1082,6 +964,9 @@ def morebets_tazele(c, r):
     except (urllib.error.URLError, TimeoutError, OSError):
         return False
     iyms, detay = ({}, {}) if not metin.strip() else morebets_ayir(metin)[:2]
+    SON_SONUC[mac_id] = len(iyms)
+    if not iyms:
+        SON_YOK[mac_id] = simdi
     if ozet(r)["bitti"]:
         hedef = ["kapanis"] if "kapanis" in var else ["acilis"]
     else:
@@ -1145,3 +1030,80 @@ def tani_morebets():
         sonuc.append(mb_dene("sayfa", mac_no, MB_BASE + "/Genis-Iddaa-Programi", op, {"User-Agent": MB_UA}))
         sonuc.append(mb_dene("oturumlu", mac_no, url, op, basliklar))
     return {"sonuc": sonuc}
+
+
+# ---------------------------------------------------------------- toplu Iy/Ms + detay doldurma
+# Arka planda calisir; panel dugmesi (POST /morebets/doldur) veya cron-job.org tetikler.
+SQL_ADAY = (
+    "select m.id from matches m "
+    "where m.tarih between now() - make_interval(hours => %s::int) and now() + make_interval(hours => %s::int) "
+    "and exists (select 1 from odds_snapshots s where s.mac_id = m.id and s.asama in ('acilis', 'kapanis')) "
+    "and not exists (select 1 from odds_snapshots s where s.mac_id = m.id and s.asama = 'arsiv') "
+    "and (not exists (select 1 from odds_snapshots s where s.mac_id = m.id and s.iyms_11 is not null) "
+    "     or not exists (select 1 from match_detail d where d.mac_id = m.id)) "
+    "order by abs(extract(epoch from (m.tarih - now())))"
+)
+TOPLU = {"calisiyor": False, "baslangic": None, "bitis": None, "aday": 0, "islenen": 0,
+         "iyms_yazilan": 0, "iyms_yok": 0, "hata": 0, "engel": False, "son_hata": None}
+
+
+def morebets_toplu(limit, ileri_saat, geri_saat):
+    if TOPLU["calisiyor"]:
+        return
+    TOPLU.update(calisiyor=True, baslangic=time.time(), bitis=None, aday=0, islenen=0,
+                 iyms_yazilan=0, iyms_yok=0, hata=0, engel=False, son_hata=None)
+    try:
+        with db() as c:
+            ids = [x["id"] for x in c.execute(SQL_ADAY, [geri_saat, ileri_saat]).fetchall()]
+        simdi = time.time()
+        ids = [i for i in ids if simdi - SON_YOK.get(i, 0) > 10800]   # Iy/Ms bulunamayani 3 saat atla
+        TOPLU["aday"] = len(ids)
+        for n, mid in enumerate(ids[:limit]):
+            if time.time() < MB_ENGEL[0]:
+                TOPLU["engel"] = True
+                break
+            if n:
+                time.sleep(MB_ARALIK)
+            TOPLU["islenen"] += 1
+            try:
+                with db() as c:
+                    r = c.execute(SECIM + " where m.id = %s", [mid]).fetchone()
+                    if not r:
+                        continue
+                    SON_SONUC.pop(mid, None)
+                    morebets_tazele(c, r)
+                    c.commit()
+                    if SON_SONUC.get(mid):
+                        TOPLU["iyms_yazilan"] += 1
+                    elif mid in SON_SONUC:
+                        TOPLU["iyms_yok"] += 1
+            except Exception as e:
+                TOPLU["hata"] += 1
+                TOPLU["son_hata"] = f"{type(e).__name__}: {str(e)[:150]}"
+        if time.time() < MB_ENGEL[0]:
+            TOPLU["engel"] = True
+    except Exception as e:
+        TOPLU["hata"] += 1
+        TOPLU["son_hata"] = f"{type(e).__name__}: {str(e)[:150]}"
+    finally:
+        TOPLU.update(calisiyor=False, bitis=time.time())
+
+
+@app.post("/morebets/doldur", dependencies=[Depends(yetki)])
+def morebets_doldur(arka: BackgroundTasks, limit: int = Query(40, ge=1, le=120),
+                    ileri_saat: int = Query(48, ge=1, le=240), geri_saat: int = Query(72, ge=0, le=240)):
+    """Iy/Ms veya detayi eksik bot maclarini arka planda Mackolik'ten tamamlar (en yakin maclar once)."""
+    if TOPLU["calisiyor"]:
+        return {"durum": "zaten calisiyor"}
+    if os.environ.get("MOREBETS_API") == "0":
+        raise HTTPException(503, "morebets kapali")
+    arka.add_task(morebets_toplu, limit, ileri_saat, geri_saat)
+    return {"durum": "basladi"}
+
+
+@app.get("/morebets/durum", dependencies=[Depends(yetki)])
+def morebets_durum():
+    d = dict(TOPLU)
+    d["sure_sn"] = round((d["bitis"] or time.time()) - d["baslangic"]) if d["baslangic"] else None
+    d["engel_bitis_dk"] = max(0, round((MB_ENGEL[0] - time.time()) / 60))
+    return d
