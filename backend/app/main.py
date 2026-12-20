@@ -1,4 +1,4 @@
-"""mac-takip API v0.5.4: Neon'daki mac ve oranlari sunar, Storm (ucretsiz) ve Gemini analiz motorlari, bulten cekme tetigi."""
+"""mac-takip API v0.5.5: Neon'daki mac ve oranlari sunar, Storm (ucretsiz) ve Gemini analiz motorlari, bulten cekme tetigi."""
 import http.cookiejar
 import json
 import os
@@ -39,7 +39,7 @@ def kolon(asama, alan):
     return f"(case when r.mac_id is not null then r.{alan} else k.{alan} end)"
 
 
-app = FastAPI(title="mac-takip api", version="0.5.4")
+app = FastAPI(title="mac-takip api", version="0.5.5")
 origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -815,11 +815,13 @@ MB_BASLIK = {
 }
 SON_MB = {}        # mac id -> son deneme zamani (ayni maci 10 dk icinde tekrar cekme)
 MB_ENGEL = [0.0]   # 403/429 gelirse bu zamana kadar Mackolik'e istek atma
-MB_ARALIK = 1.2     # istekler arasi saniye (toplu doldurma)
+MB_ARALIK = 2.0     # istekler arasi saniye (toplu doldurma)
 try:
-    MB_ARALIK = float(os.environ.get("MOREBETS_ARALIK", "1.2"))
+    MB_ARALIK = float(os.environ.get("MOREBETS_ARALIK", "2.0"))
 except ValueError:
     pass
+MB_ARDISIK = [0]   # ust uste 403/429 sayisi (3'e ulasinca 15 dk dur)
+MB_SON_KOD = [None]  # Mackolik'ten gelen son HTTP hata kodu
 SON_YOK = {}       # mac id -> Iy/Ms bulunamayan son deneme zamani (3 saat tekrar deneme)
 SON_SONUC = {}     # mac id -> son denemede bulunan Iy/Ms sutun sayisi
 
@@ -963,11 +965,15 @@ def morebets_tazele(c, r, iyms_ara=True):
     try:
         metin = morebets_getir(mac_id)
     except urllib.error.HTTPError as e:
+        MB_SON_KOD[0] = e.code
         if e.code in (403, 429):
-            MB_ENGEL[0] = simdi + 900
+            MB_ARDISIK[0] += 1
+            if MB_ARDISIK[0] >= 3:
+                MB_ENGEL[0] = simdi + 900
         return False
     except (urllib.error.URLError, TimeoutError, OSError):
         return False
+    MB_ARDISIK[0] = 0
     iyms, detay = ({}, {}) if not metin.strip() else morebets_ayir(metin)[:2]
     SON_SONUC[mac_id] = len(iyms)
     if not iyms:
@@ -1046,17 +1052,17 @@ SQL_ADAY = (
     "and not exists (select 1 from odds_snapshots s where s.mac_id = m.id and s.asama = 'arsiv') "
     "and (not exists (select 1 from odds_snapshots s where s.mac_id = m.id and s.iyms_11 is not null) "
     "     or not exists (select 1 from match_detail d where d.mac_id = m.id)) "
-    "order by abs(extract(epoch from (m.tarih - now())))"
+    "order by (m.tarih < now()), abs(extract(epoch from (m.tarih - now())))"
 )
 TOPLU = {"calisiyor": False, "baslangic": None, "bitis": None, "aday": 0, "islenen": 0,
-         "iyms_yazilan": 0, "iyms_yok": 0, "hata": 0, "engel": False, "son_hata": None}
+         "iyms_yazilan": 0, "iyms_yok": 0, "hata": 0, "http_hata": 0, "engel": False, "son_hata": None}
 
 
 def morebets_toplu(limit, ileri_saat, geri_saat):
     if TOPLU["calisiyor"]:
         return
     TOPLU.update(calisiyor=True, baslangic=time.time(), bitis=None, aday=0, islenen=0,
-                 iyms_yazilan=0, iyms_yok=0, hata=0, engel=False, son_hata=None)
+                 iyms_yazilan=0, iyms_yok=0, hata=0, http_hata=0, engel=False, son_hata=None)
     try:
         with db() as c:
             ids = [x["id"] for x in c.execute(SQL_ADAY, [geri_saat, ileri_saat]).fetchall()]
@@ -1076,8 +1082,12 @@ def morebets_toplu(limit, ileri_saat, geri_saat):
                     if not r:
                         continue
                     SON_SONUC.pop(mid, None)
+                    once = MB_ARDISIK[0]
                     morebets_tazele(c, r)
                     c.commit()
+                    if MB_ARDISIK[0] > once:   # Mackolik 403/429 verdi: say, biraz bekle, devam et
+                        TOPLU["http_hata"] += 1
+                        time.sleep(5)
                     if SON_SONUC.get(mid):
                         TOPLU["iyms_yazilan"] += 1
                     elif mid in SON_SONUC:
@@ -1111,4 +1121,5 @@ def morebets_durum():
     d = dict(TOPLU)
     d["sure_sn"] = round((d["bitis"] or time.time()) - d["baslangic"]) if d["baslangic"] else None
     d["engel_bitis_dk"] = max(0, round((MB_ENGEL[0] - time.time()) / 60))
+    d["son_kod"] = MB_SON_KOD[0]
     return d
