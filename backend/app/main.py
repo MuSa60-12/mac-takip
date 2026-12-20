@@ -1,4 +1,4 @@
-"""mac-takip API v0.5.3: Neon'daki mac ve oranlari sunar, Storm (ucretsiz) ve Gemini analiz motorlari, bulten cekme tetigi."""
+"""mac-takip API v0.5.4: Neon'daki mac ve oranlari sunar, Storm (ucretsiz) ve Gemini analiz motorlari, bulten cekme tetigi."""
 import http.cookiejar
 import json
 import os
@@ -39,7 +39,7 @@ def kolon(asama, alan):
     return f"(case when r.mac_id is not null then r.{alan} else k.{alan} end)"
 
 
-app = FastAPI(title="mac-takip api", version="0.5.3")
+app = FastAPI(title="mac-takip api", version="0.5.4")
 origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -815,6 +815,11 @@ MB_BASLIK = {
 }
 SON_MB = {}        # mac id -> son deneme zamani (ayni maci 10 dk icinde tekrar cekme)
 MB_ENGEL = [0.0]   # 403/429 gelirse bu zamana kadar Mackolik'e istek atma
+MB_ARALIK = 1.2     # istekler arasi saniye (toplu doldurma)
+try:
+    MB_ARALIK = float(os.environ.get("MOREBETS_ARALIK", "1.2"))
+except ValueError:
+    pass
 SON_YOK = {}       # mac id -> Iy/Ms bulunamayan son deneme zamani (3 saat tekrar deneme)
 SON_SONUC = {}     # mac id -> son denemede bulunan Iy/Ms sutun sayisi
 
