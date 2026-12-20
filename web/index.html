@@ -133,7 +133,7 @@ h3.gun{margin:14px 2px 6px;font-size:13px;color:var(--soluk);font-weight:600;let
 
     <div id="bilgi" class="soluk kucuk"></div>
     <main id="liste"></main>
-    <div class="alt">Maç Takip v0.5.3 · ▼ oran düştü · ▲ oran yükseldi</div>
+    <div class="alt">Maç Takip v0.5.4 · ▼ oran düştü · ▲ oran yükseldi</div>
   </div>
 </div>
 
@@ -564,7 +564,7 @@ async function topluDurum() {
   try {
     const d = await api('/morebets/durum');
     topluYaz((d.calisiyor ? 'Çalışıyor… ' : (d.baslangic ? 'Bitti. ' : 'Henüz çalışmadı. ')) +
-      'Aday ' + d.aday + ' · işlenen ' + d.islenen + ' · İY/MS yazılan ' + d.iyms_yazilan + ' · İY/MS yok ' + d.iyms_yok + ' · hata ' + d.hata +
+      'Aday ' + d.aday + ' · işlenen ' + d.islenen + ' · İY/MS yazılan ' + d.iyms_yazilan + ' · İY/MS yok ' + d.iyms_yok + ' · hata ' + d.hata + (d.http_hata ? ' · Maçkolik HTTP hatası ' + d.http_hata + (d.son_kod ? ' (' + d.son_kod + ')' : '') : '') +
       (d.engel ? ' · Maçkolik engeli, ' + d.engel_bitis_dk + ' dk bekle' : '') + (d.son_hata ? '\nSon hata: ' + d.son_hata : ''));
     return d;
   } catch (e) {
