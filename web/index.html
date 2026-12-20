@@ -172,6 +172,10 @@ const POZ = [
   ['iyms_21', 'İY/MS 2/1'], ['iyms_2x', 'İY/MS 2/X'], ['iyms_22', 'İY/MS 2/2'],
 ];
 const OZET = [['ms1', '1'], ['msx', 'X'], ['ms2', '2']];
+// Ana tablo: ÇŞ ve Gol aralığı hariç (bunlar detay ekranında ayrı kartta), İY/MS dahil.
+const EK_ALAN = new Set(['cs1x', 'cs12', 'csx2', 'tga_01', 'tga_23', 'tga_45', 'tga_6p']);
+const ANA_POZ = POZ.filter(([z]) => !EK_ALAN.has(z));
+const EK_POZ = POZ.filter(([z]) => EK_ALAN.has(z));
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -268,9 +272,9 @@ function kart(m) {
     '<div class="detay" hidden></div></article>';
 }
 
-function detayHtml(m) {
+function tabloHtml(m, liste) {
   const a = m.acilis || {}, k = m.kapanis || {};
-  const satirlar = POZ.filter(([z]) => a[z] != null || k[z] != null).map(([z, et]) => {
+  const satirlar = liste.filter(([z]) => a[z] != null || k[z] != null).map(([z, et]) => {
     const x = a[z], y = k[z];
     let fark = '', sn = '';
     if (x != null && y != null) {
@@ -280,10 +284,20 @@ function detayHtml(m) {
     }
     return '<tr><td>' + esc(et) + '</td><td>' + f2(x) + '</td><td>' + f2(y) + '</td><td class="' + sn + '">' + (fark || '–') + '</td></tr>';
   }).join('');
+  if (!satirlar) return '';
+  return '<table class="tab"><thead><tr><th>Pazar</th><th>Açılış</th><th>Kapanış</th><th>Fark</th></tr></thead><tbody>' + satirlar + '</tbody></table>';
+}
+
+function detayHtml(m) {
+  const a = m.acilis || {}, k = m.kapanis || {};
   const not = [a.alinma ? 'Açılış alındı: ' + saatTR(a.alinma) : '', k.alinma ? 'Kapanış alındı: ' + saatTR(k.alinma) : ''].filter(Boolean).join(' · ');
-  return '<table class="tab"><thead><tr><th>Pazar</th><th>Açılış</th><th>Kapanış</th><th>Fark</th></tr></thead><tbody>' +
-    (satirlar || '<tr><td colspan="4">Oran yok</td></tr>') + '</tbody></table>' +
+  return (tabloHtml(m, ANA_POZ) || '<div class="bos">Oran yok</div>') +
     '<div class="soluk kucuk" style="margin-top:6px">' + esc(not) + (not ? ' · ' : '') + 'Maç #' + esc(m.id) + '</div>';
+}
+
+function ekPazarHtml(m) {
+  const t = tabloHtml(m, EK_POZ);
+  return t ? '<div class="kart"><b>Çifte şans ve gol aralığı</b>' + t + '</div>' : '';
 }
 
 function ciz(veri) {
@@ -395,6 +409,7 @@ function detayCiz(m) {
     '<div class="kart"><b>Ana pazarlar</b>' + detayHtml(m) + '</div>' +
     '<div class="kart"><b>Analiz</b><div class="soluk kucuk">Storm: ücretsiz, arşiv istatistiğine dayanan kendi motorumuz. Gemini: yapay zeka yorumu (günlük kota sınırlı).</div>' +
     '<div id="analizkutu" style="margin-top:8px">' + analizDugmeleri() + '</div></div>' +
+    ekPazarHtml(m) +
     '<div class="kart"><b>Diğer pazarlar</b> <span class="soluk kucuk">(' + sonPz.length + ')</span>' +
     (sonPz.length ? '<input id="pazarara" placeholder="Pazar ara" autocomplete="off" style="margin:8px 0">' : '') +
     '<div id="pazarlar">' + (sonPz.length ? pazarHtml(sonPz, '') : '<div class="bos">Bu maç için başka pazar yok</div>') + '</div></div>';
@@ -478,6 +493,8 @@ const MODAD = { acilis: 'Açılış', kapanis: 'Kapanış', sonuc: 'Sonuç' };
 const OLAYAD = { workflow_dispatch: 'elle', schedule: 'zamanlı' };
 let panelMesgul = false;
 let cekimMesaj = '';
+let taniMesgul = false;
+let taniMetin = '';
 
 function panelAc() {
   hashGecmis = true;
@@ -524,7 +541,29 @@ function panelCiz(d, c, hata) {
     '<div class="kart"><b>Son çalışmalar</b>' + (calismalar ?
       '<table class="tab" style="margin-top:6px"><thead><tr><th>Başlangıç</th><th>Tür</th><th>Durum</th></tr></thead><tbody>' + calismalar + '</tbody></table>' :
       '<div class="soluk kucuk" style="margin-top:6px">Çalışma kaydı yok</div>') + '</div>' +
+    '<div class="kart"><b>Morebets erişim testi</b> <span class="soluk kucuk">(geçici)</span>' +
+    '<div class="soluk kucuk">Render sunucusundan Maçkolik\'e erişilip erişilemediğini dener, veri yazmaz.</div>' +
+    '<div class="hizli" style="margin-top:10px"><button type="button" id="tanibtn">Testi çalıştır</button></div>' +
+    '<pre id="taniout" class="kucuk" style="white-space:pre-wrap;word-break:break-all;margin-top:8px">' + esc(taniMetin) + '</pre></div>' +
     '<button id="panelyenile" class="btn" type="button">Yenile</button>';
+}
+
+async function taniYap() {
+  if (taniMesgul) return;
+  taniMesgul = true;
+  const o = $('taniout');
+  if (o) o.textContent = 'Deneniyor, 20-40 sn sürebilir...';
+  try {
+    const d = await api('/tani/morebets');
+    taniMetin = (d.sonuc || []).map(x => x.deneme + ' · maç ' + x.mac + ' → ' + (x.kod == null ? 'bağlanamadı (' + (x.hata || '') + ')' :
+      x.kod + ', ' + x.bayt + ' bayt' + (x.pazar != null ? ', ' + x.pazar + ' pazar' : '') + (x.ornek ? ' · ' + x.ornek : ''))).join('\n');
+  } catch (e) {
+    taniMetin = 'Hata: ' + ((e && e.message) || 'bilinmeyen hata');
+  } finally {
+    taniMesgul = false;
+  }
+  const o2 = $('taniout');
+  if (o2) o2.textContent = taniMetin;
 }
 
 async function panelYukle() {
@@ -599,6 +638,7 @@ $('panelgovde').addEventListener('click', e => {
   if (!b) return;
   if (b.dataset.mod) cekimBaslat(b.dataset.mod);
   else if (b.id === 'panelyenile') panelYukle();
+  else if (b.id === 'tanibtn') taniYap();
 });
 $('detaygovde').addEventListener('click', e => {
   const b = e.target && e.target.closest ? e.target.closest('button') : null;
