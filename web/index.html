@@ -133,7 +133,7 @@ h3.gun{margin:14px 2px 6px;font-size:13px;color:var(--soluk);font-weight:600;let
 
     <div id="bilgi" class="soluk kucuk"></div>
     <main id="liste"></main>
-    <div class="alt">Maç Takip v0.5.2 · ▼ oran düştü · ▲ oran yükseldi</div>
+    <div class="alt">Maç Takip v0.5.3 · ▼ oran düştü · ▲ oran yükseldi</div>
   </div>
 </div>
 
@@ -494,6 +494,8 @@ const OLAYAD = { workflow_dispatch: 'elle', schedule: 'zamanlı' };
 let panelMesgul = false;
 let cekimMesaj = '';
 let taniMesgul = false;
+let topluMesgul = false;
+let topluMetin = '';
 let taniMetin = '';
 
 function panelAc() {
@@ -541,11 +543,52 @@ function panelCiz(d, c, hata) {
     '<div class="kart"><b>Son çalışmalar</b>' + (calismalar ?
       '<table class="tab" style="margin-top:6px"><thead><tr><th>Başlangıç</th><th>Tür</th><th>Durum</th></tr></thead><tbody>' + calismalar + '</tbody></table>' :
       '<div class="soluk kucuk" style="margin-top:6px">Çalışma kaydı yok</div>') + '</div>' +
+    '<div class="kart"><b>İY/MS ve detay toplu doldurma</b>' +
+    '<div class="soluk kucuk">Yaklaşan ve son 3 günün maçlarından İY/MS veya detayı eksik olanları Maçkolik\'ten tamamlar (40 maç, arka planda). Maçkolik o maçta İY/MS sunmuyorsa boş kalır.</div>' +
+    '<div class="hizli" style="margin-top:10px"><button type="button" id="topluBtn">Başlat</button><button type="button" id="topluDurumBtn">Durumu göster</button></div>' +
+    '<pre id="topluout" class="kucuk" style="white-space:pre-wrap;word-break:break-all;margin-top:8px">' + esc(topluMetin) + '</pre></div>' +
     '<div class="kart"><b>Morebets erişim testi</b> <span class="soluk kucuk">(geçici)</span>' +
     '<div class="soluk kucuk">Render sunucusundan Maçkolik\'e erişilip erişilemediğini dener, veri yazmaz.</div>' +
     '<div class="hizli" style="margin-top:10px"><button type="button" id="tanibtn">Testi çalıştır</button></div>' +
     '<pre id="taniout" class="kucuk" style="white-space:pre-wrap;word-break:break-all;margin-top:8px">' + esc(taniMetin) + '</pre></div>' +
     '<button id="panelyenile" class="btn" type="button">Yenile</button>';
+}
+
+function topluYaz(m) {
+  topluMetin = m;
+  const o = $('topluout');
+  if (o) o.textContent = m;
+}
+
+async function topluDurum() {
+  try {
+    const d = await api('/morebets/durum');
+    topluYaz((d.calisiyor ? 'Çalışıyor… ' : (d.baslangic ? 'Bitti. ' : 'Henüz çalışmadı. ')) +
+      'Aday ' + d.aday + ' · işlenen ' + d.islenen + ' · İY/MS yazılan ' + d.iyms_yazilan + ' · İY/MS yok ' + d.iyms_yok + ' · hata ' + d.hata +
+      (d.engel ? ' · Maçkolik engeli, ' + d.engel_bitis_dk + ' dk bekle' : '') + (d.son_hata ? '\nSon hata: ' + d.son_hata : ''));
+    return d;
+  } catch (e) {
+    topluYaz('Hata: ' + ((e && e.message) || 'bilinmeyen hata'));
+    return null;
+  }
+}
+
+async function topluBaslat() {
+  if (topluMesgul) return;
+  topluMesgul = true;
+  try {
+    const r = await api('/morebets/doldur', [['limit', '40']], 'POST');
+    topluYaz(r.durum === 'basladi' ? 'Başlatıldı…' : 'Zaten çalışıyor…');
+    for (let i = 0; i < 40; i++) {
+      await new Promise(s => setTimeout(s, 6000));
+      const d = await topluDurum();
+      if (!d || !d.calisiyor) break;
+    }
+  } catch (e) {
+    topluYaz('Hata: ' + ((e && e.message) || 'bilinmeyen hata'));
+  } finally {
+    topluMesgul = false;
+  }
 }
 
 async function taniYap() {
@@ -639,6 +682,8 @@ $('panelgovde').addEventListener('click', e => {
   if (b.dataset.mod) cekimBaslat(b.dataset.mod);
   else if (b.id === 'panelyenile') panelYukle();
   else if (b.id === 'tanibtn') taniYap();
+  else if (b.id === 'topluBtn') topluBaslat();
+  else if (b.id === 'topluDurumBtn') topluDurum();
 });
 $('detaygovde').addEventListener('click', e => {
   const b = e.target && e.target.closest ? e.target.closest('button') : null;
